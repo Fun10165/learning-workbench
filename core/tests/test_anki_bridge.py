@@ -373,4 +373,29 @@ def test_split_cards_by_deck_routes_p0_and_p1_cleanly(tmp_path: Path, monkeypatc
     assert "Dual-Track::巩固::对偶空间" in deck_names
 
 
+def test_load_topic_context_and_prompt_include_calibrated_terms(tmp_path: Path) -> None:
+    learn_dir = tmp_path / "learn"
+    topic_dir = learn_dir / "computer-networks-notes"
+    topic_dir.mkdir(parents=True)
+    (topic_dir / "state.md").write_text(
+        "## Reality Map\n"
+        "- blocks: 码元周期与比特时间混淆\n"
+        "- fuzzy: 差分曼彻斯特极性无关\n"
+        "- terms: 改变时钟->位同步; 连续k个平->游程长度; 翻转->电平跳变\n",
+        encoding="utf-8",
+    )
+    ctx = anki_bridge.load_topic_context(topic_dir, slug="computer-networks", learn_dir=learn_dir)
+    assert "游程长度" in ctx["terms"]
+
+    prompt = anki_bridge.build_agentic_card_prompt(
+        ctx,
+        topic_dir=topic_dir,
+        draft_path=topic_dir / "cards-draft.json",
+        validate_cmd="python3 dual_track.py validate-cards cards-draft.json",
+    )
+    assert "游程长度" in prompt
+    assert "自然说法 ↔ 领域标准术语" in prompt
+
+
+
 

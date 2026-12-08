@@ -285,3 +285,8 @@ def test_enter_heavy_always_starts_clean_session_and_resume_extracts_snapshot(
     assert "严禁让我从头重读整篇初学长文" in resume_prompt
     assert "1–2 道遇阻即停的轻探针" in resume_prompt
     assert "【候选复习卡】" in resume_prompt
+    assert "- terms:" in resume_prompt
+
+    _, agile_prompt = dual_track._build_heavy_enter_prompt("物理层编码", sdir, mode="agile")
+    assert "原型期延迟式术语集中校准" in agile_prompt
+    assert "领域标准术语" in agile_prompt

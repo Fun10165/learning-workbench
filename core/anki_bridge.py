@@ -157,6 +157,7 @@ def load_topic_context(
         "state_md": state_md,
         "blocks": _extract_state_section(state_md, "blocks"),
         "fuzzy": _extract_state_section(state_md, "fuzzy"),
+        "terms": _extract_state_section(state_md, "terms"),
         "layer": _extract_state_section(state_md, "layer"),
         "draft_md": draft_md[:8000],
         "git_log": git_log,
@@ -348,18 +349,23 @@ def build_agentic_card_prompt(
 ) -> str:
     """Agentic card-authoring prompt supporting P0 atomic blocks & P1 linked consolidation cards."""
     rigorous_skill = Path.home() / ".gemini" / "config" / "skills" / "rigorous-anki-card-authoring" / "SKILL.md"
+    terms_hint = (
+        f"\n   - **本主题已记录的校准术语**（优先覆盖）：{ctx['terms']}"
+        if ctx.get("terms")
+        else ""
+    )
     return (
         f"你是用户的「分级痛点与串联制卡 Agent」。请为主题「{ctx['term']}」（目录：`{topic_dir}`）"
         f"创作 **1 到 {max_cards} 张**分级 Anki 卡片，并**直接写入文件** `{draft_path}`。\n\n"
         "工作步骤（必须用工具完成，不要只把 JSON 印在对话里）：\n"
         f"1. **先读规程与一手笔记**：先阅读 `{rigorous_skill}` 中的七大原则（重点：Context Independence、Minimum Information、Cloze Preference、Choice 质量），再读取 `{topic_dir}/state.md`、`{topic_dir}/README.md`（或 `dossier.md` / `light-log.md`）与 `git log --oneline -n 15`。\n"
-        "2. **两档分级制卡（避免只收彻底遗忘的点，同时不爆牌组负担）**：\n"
-        "   - **P0 硬卡点（`blocks` → 自动路由到主牌组 `Dual-Track::<主题>`）**：\n"
-        "     - 适用：真实卡壳、直觉猜错、核心前提记混的高价值盲区。\n"
+        "2. **两档分级制卡（含原型期术语校准，避免只收彻底遗忘的点，同时不爆牌组负担）**：\n"
+        "   - **P0 硬卡点与关键术语辨析（`blocks` / 易混 `terms` → 自动路由到主牌组 `Dual-Track::<主题>`）**：\n"
+        "     - 适用：真实卡壳、直觉猜错、核心前提记混的高价值盲区，以及原型讨论中会造成实质歧义的关键术语辨析（如「改晶振频率 vs 位同步相位校准」）。\n"
         "     - 形式：一卡一判断，默认极简 `qa` 或单空 `fill`；`question` 与每个 `variant` 理想 20–42 字（硬上限 ≤ 65 字），`qa` 的 `answer` ≤ 75 字；严禁往正面塞括号解释或长段背景（展开原理解析放 `notes`）。\n"
-        "     - 字段：`extra` 中写 `\"priority\": \"p0\", \"tier\": \"block\", \"role\": \"pain_point\"`，`qa`/`choice` 附 1–2 个换角度 `variants`。\n"
-        "   - **P1 半生不熟·串联巩固（`fuzzy` → 自动路由到低负荷牌组 `Dual-Track::巩固::<主题>`）**：\n"
-        "     - 适用：听懂了但还不够熟、容易模糊、值得巩固的点。\n"
+        "     - 字段：`extra` 中写 `\"priority\": \"p0\", \"tier\": \"block\", \"role\": \"pain_point\"`（术语辨析可写 `\"role\": \"terminology\"`），`qa`/`choice` 附 1–2 个换角度 `variants`。\n"
+        "   - **P1 半生不熟·串联巩固与标准术语集群（`fuzzy` / `terms` → 自动路由到低负荷牌组 `Dual-Track::巩固::<主题>`）**：\n"
+        f"     - 适用：听懂了但还不够熟、容易模糊的点，以及原型搭建期集中校准出的一组「自然说法 ↔ 领域标准术语」（语言与标准术语非常适合 Anki 复习）。{terms_hint}\n"
         "     - 形式：**优先把 2–4 个有内在逻辑关系的点串成 1 张串联卡**（不要拆成 4 张零碎小卡）：\n"
         "       1) **`mindmap` 挖空卡**（树状框架/对比聚类首选）：`type: \"mindmap\"`，`question` 为紧凑锚点标题（≤ 65 字），`answer: \"\"`，在 `extra.mindmap` 中给 1 棵 ≤ 10 节点的小树（单节点 ≤ 48 字）并在关键槽位放 `{{c1::...}}` / `{{c2::...}}` 挖空。\n"
         "          示例：`{\"id\":\"XX-P1-01\",\"type\":\"mindmap\",\"question\":\"[主题] 补全这条核心结构树\",\"options\":\"\",\"answer\":\"\",\"notes\":\"用 2 句大白话写清因果与设计取舍。\",\"extra\":{\"priority\":\"p1\",\"tier\":\"fuzzy\",\"role\":\"consolidation\",\"mindmap\":[{\"text\":\"根节点\",\"children\":[{\"text\":\"分支1：{{c1::关键结论}}\"},{\"text\":\"分支2：{{c2::对应边界}}\"}]}]}}`\n"
