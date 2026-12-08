@@ -15,6 +15,7 @@ learning-workbench/
 │   ├── agy_warm.py               # 预热 `agy --input-format stream-json` 常驻池（消除 6 秒冷启动）
 │   ├── staging.py                # SQLite 暂存池、steering 纠偏总线、晋升 git 笔记仓
 │   ├── heavy_worker.py           # 后台只搜集高质量一手资料档案（dossier.md），不瞎写低质量草稿
+│   ├── mn_bridge.py              # MarginNote Agent Bridge 只读桥接（拉取学习集/颜色/手写笔迹/留白图进暂存池）
 │   ├── anki_bridge.py            # 痛点制卡桥接、65 字最小信息 lint、AnkiConnect/Outbox
 │   ├── anki_addon/               # Anki Desktop 极薄插件（启动自动导卡、同步模板、dtp:* 传送门）
 │   └── tests/                    # pytest 回归测试

@@ -30,6 +30,7 @@ except ImportError:
 
 import agy_runner
 import anki_bridge
+import mn_bridge
 import prompts
 import source_acquire
 import staging
@@ -402,11 +403,17 @@ def _build_heavy_enter_prompt(
     legacy_v0_path = sdir / "v0-draft.md"
     light_log_path = sdir / "light-log.md"
     capture_img_path = sdir / "capture.png"
+    mn_source_path = sdir / "mn-source.json"
     refs_path = sdir / "screenpipe-refs.jsonl"
 
     image_hint = (
-        "本目录包含用户框选的原始截图 `capture.png`，如尚未查看请先调用 `read_file` 看图；"
+        "本目录包含用户框选的原始截图或手写笔记图 `capture.png`（如有 `mn-part-*.png` 一并查看），如尚未查看请先调用 `read_file` 看图；"
         if capture_img_path.is_file()
+        else ""
+    )
+    mn_hint = (
+        "同时请读取本目录的 `mn-source.json`（来自 MarginNote 的原书页码、摘录与回源链接）；"
+        if mn_source_path.is_file()
         else ""
     )
     light_log_hint = (
@@ -423,17 +430,17 @@ def _build_heavy_enter_prompt(
     if dossier_path.is_file():
         files_hint = (
             "后台已提前备好一手资料档案 `dossier.md`（以及 `sources.json` 和 `steering.jsonl`），"
-            f"请直接读取并复用已核验资料立即进入交流，无需重新慢搜。{image_hint}{light_log_hint}{extra_ctx}"
+            f"请直接读取并复用已核验资料立即进入交流，无需重新慢搜。{image_hint}{mn_hint}{light_log_hint}{extra_ctx}"
         )
     elif legacy_v0_path.is_file():
         files_hint = (
             "先读取本目录的 `v0-draft.md`、`sources.json` 和 `steering.jsonl`（若已读过直接复用）。"
-            f"{image_hint}{light_log_hint}{extra_ctx}"
+            f"{image_hint}{mn_hint}{light_log_hint}{extra_ctx}"
         )
     else:
         files_hint = (
             "重线资料尚在搜集中，请先读取本目录的 `sources.json` 和 `steering.jsonl`。"
-            f"{image_hint}{light_log_hint}{extra_ctx}"
+            f"{image_hint}{mn_hint}{light_log_hint}{extra_ctx}"
         )
 
     if mode == "task":
@@ -1042,6 +1049,119 @@ def _cmd_handoff(args: argparse.Namespace) -> int:
             print(ui.fg(ui.OVERLAY0, "↳ 已记录到 steering.jsonl。输入 [q] 衔接 / [e] 进重线 / [a] 归档 / [x] 退出"))
 
 
+def _cmd_mn(args: argparse.Namespace) -> int:
+    try:
+        client = mn_bridge.MNClient()
+        action = args.mn_action
+        if action == "status":
+            st = client.check_connection()
+            ctx = client.get_context()
+            docs = ctx.get("documents") or []
+            focused = next((d for d in docs if isinstance(d, dict) and d.get("focused")), None)
+            payload = {
+                **st,
+                "focused_document": focused.get("title") if focused else None,
+                "focused_page": focused.get("page") if focused else None,
+                "selected_notes": len(ctx.get("selectedNotes") or []),
+            }
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"✓ MarginNote {payload['app_version']} (Bridge v{payload['bridge_api_version']}, "
+                    f"authorized={payload['authorized']}, routes={payload['route_count']})"
+                )
+                if payload["focused_document"]:
+                    print(
+                        f"  当前打开：{payload['focused_document']} (p.{payload['focused_page']}, "
+                        f"选中卡片={payload['selected_notes']})"
+                    )
+            return 0
+
+        if action == "sets":
+            sets = client.list_study_sets(args.query or "")
+            if args.json:
+                print(json.dumps(sets, ensure_ascii=False, indent=2))
+            else:
+                for s in sets[: args.limit]:
+                    print(f"- {s.get('title')} ({s.get('noteCount')} notes) [{s.get('topicid')}]")
+            return 0
+
+        if action == "inspect":
+            info = client.inspect_study_set(
+                args.study_set,
+                color_index=args.color,
+                sample_limit=args.limit,
+            )
+            if args.json:
+                print(json.dumps(info, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"学习集：{info['title']} | 脑图节点={info['tree_node_count']} | "
+                    f"总笔记={info['note_count']} | 文档数={info['document_count']}"
+                )
+                print("颜色分布：")
+                for c in info["colors"]:
+                    print(
+                        f"  - idx={c['color_index']} (#{c['color_number']} {c['hex']}): {c['count']}"
+                    )
+                print(f"抽样卡片（前 {len(info['samples'])} 条）：")
+                for sp in info["samples"]:
+                    print(
+                        f"  - [{sp['noteid'][:10]}] p.{sp['page']} parts={sp['part_kinds']} "
+                        f"{sp['title'] or sp['preview']}"
+                    )
+            return 0
+
+        if action == "page":
+            info = client.inspect_page(
+                args.book,
+                args.page,
+                save_images_dir=args.save_dir,
+            )
+            if args.json:
+                print(json.dumps(info, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"文档：{info['title']} p.{info['page']} | "
+                    f"页手写={info['has_page_handwriting']} | 留白={info['blank_count']} | "
+                    f"摘录={info['excerpt_count']}"
+                )
+                for p in info["saved_images"]:
+                    print(f"  已保存图：{p}")
+                for ex in info["excerpts"][:10]:
+                    print(f"  - [{ex['noteid'][:10]}] color={ex['color_index']} {ex['preview']}")
+            return 0
+
+        if action == "pull":
+            pulled = client.pull_to_staging(
+                note_id=args.note,
+                book_query_or_md5=args.book,
+                page=args.page,
+                learn_dir=args.learn_dir,
+            )
+            if args.json:
+                print(json.dumps(pulled, ensure_ascii=False, indent=2))
+            else:
+                print(f"✓ 已拉入暂存池：{pulled['slug']} → {pulled['staging_dir']}")
+                if pulled.get("primary_image"):
+                    print(f"  主图：{pulled['primary_image']}")
+                print(f"  下一步：dual_track.py enter {pulled['slug']} --mode understand")
+            if args.enter:
+                _enter_heavy(
+                    pulled["slug"],
+                    mode=args.enter,
+                    heavy_model=args.heavy_model,
+                    learn_dir=args.learn_dir,
+                )
+            return 0
+
+        return 1
+    except Exception as exc:
+        print(f"❌ MarginNote Bridge 错误：{exc}", file=sys.stderr)
+        return 1
+
+
 def _cmd_sync_template(args: argparse.Namespace) -> int:
     try:
         res = anki_bridge.sync_template_to_anki(
@@ -1156,6 +1276,47 @@ def main() -> int:
     psync.add_argument("--anki-url", default=anki_bridge.DEFAULT_ANKI_CONNECT_URL)
     psync.add_argument("--json", action="store_true")
     psync.set_defaults(func=_cmd_sync_template)
+
+    pmn = sub.add_parser("mn", help="Read-only MarginNote Agent Bridge inspection & staging pull")
+    mn_sub = pmn.add_subparsers(dest="mn_action", required=True)
+
+    pmn_st = mn_sub.add_parser("status", help="Check MarginNote Bridge connection & focused book/page")
+    pmn_st.add_argument("--json", action="store_true")
+    pmn_st.set_defaults(func=_cmd_mn)
+
+    pmn_sets = mn_sub.add_parser("sets", help="List MarginNote study sets")
+    pmn_sets.add_argument("query", nargs="?", default="")
+    pmn_sets.add_argument("--limit", type=int, default=30)
+    pmn_sets.add_argument("--json", action="store_true")
+    pmn_sets.set_defaults(func=_cmd_mn)
+
+    pmn_ins = mn_sub.add_parser("inspect", help="Inspect study set colors, docs, and sample cards")
+    pmn_ins.add_argument("study_set", help="Study set title or topicid (e.g. 分析, 代数)")
+    pmn_ins.add_argument("--color", type=int, default=None, help="Filter by 0-based colorIndex")
+    pmn_ins.add_argument("--limit", type=int, default=8)
+    pmn_ins.add_argument("--json", action="store_true")
+    pmn_ins.set_defaults(func=_cmd_mn)
+
+    pmn_pg = mn_sub.add_parser("page", help="Inspect excerpts, Pencil ink, and blank sheets on a book page")
+    pmn_pg.add_argument("book", help="Book title query or bookmd5")
+    pmn_pg.add_argument("page", type=int, help="1-based PDF page number")
+    pmn_pg.add_argument("--save-dir", type=Path, default=None, help="Optional dir to save Pencil/blank PNGs")
+    pmn_pg.add_argument("--json", action="store_true")
+    pmn_pg.set_defaults(func=_cmd_mn)
+
+    pmn_pull = mn_sub.add_parser("pull", help="Pull selected MN card or book page (+ Pencil PNGs) into _staging/")
+    pmn_pull.add_argument("--note", default=None, help="Specific MarginNote card noteid")
+    pmn_pull.add_argument("--book", default=None, help="Book title query or bookmd5 (requires --page)")
+    pmn_pull.add_argument("--page", type=int, default=None, help="1-based PDF page number")
+    pmn_pull.add_argument(
+        "--enter",
+        choices=["understand", "task", "probe"],
+        default=None,
+        help="Immediately drop into interactive Heavy Track after pulling",
+    )
+    pmn_pull.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
+    pmn_pull.add_argument("--json", action="store_true")
+    pmn_pull.set_defaults(func=_cmd_mn)
 
     pval = sub.add_parser("validate-cards", help="Deterministically validate a cards-draft.json file (for agent self-check)")
     pval.add_argument("file", help="Path to cards-draft.json")
