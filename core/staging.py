@@ -646,12 +646,15 @@ def promote_to_learn_repo(
             f"# {term} · Learning State\n\n"
             f"- Promoted from: `{sdir}`\n"
             f"- Heavy Conversation ID: `{meta.get('heavy_conv_id') or ''}`\n\n"
-            "## Skill Map (0-5)\n"
-            "- 核心动机与问题边界 [░░░░░░░░░░] 0/5 <- current focus\n"
-            "- 最小机制与关键假设 [░░░░░░░░░░] 0/5\n"
-            "- 边界条件与反例辨析 [░░░░░░░░░░] 0/5\n\n"
+            "## Working Layer & Target\n"
+            "- layer: (待在重线首轮锁定) | target: L1\n\n"
+            "## Reality Map (useful / blocks / fuzzy / open)\n"
+            "- useful: (待填写)\n"
+            "- blocks: (硬卡点，对应 P0 原子卡)\n"
+            "- fuzzy: (半生不熟需串联巩固的点，对应 P1 导图/链式卡)\n"
+            "- drill_down_hooks: (已屏蔽但未来可能需下钻的入口)\n\n"
             "## Next Cycle\n"
-            "- Action: 先做 v0 里的 3 道摸底探针题，定位缺口后再迭代到 v1\n"
+            "- Action: 在重线澄清目标层与边界后进入首轮讲解或微任务\n"
             "- Revisit: (待定)\n",
             encoding="utf-8",
         )

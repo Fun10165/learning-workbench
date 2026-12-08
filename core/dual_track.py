@@ -392,12 +392,20 @@ def _build_heavy_enter_prompt(
     sdir: Path,
     *,
     mode: str = "understand",
+    slug: str | None = None,
     skills_dir: Path | None = None,
 ) -> tuple[str, str]:
     """Build `(mode_label, initial_prompt)` for handing off a staging concept into Heavy Track."""
     base_skills = skills_dir or (Path.home() / ".gemini" / "config" / "skills")
     layered_skill = base_skills / "layered-use-learning" / "SKILL.md"
     socratic_skill = base_skills / "socratic-tutor" / "SKILL.md"
+    rigorous_skill = base_skills / "rigorous-anki-card-authoring" / "SKILL.md"
+
+    resolved_slug = slug or sdir.name
+    project_dir = Path(__file__).resolve().parent
+    venv_py = project_dir / ".venv" / "bin" / "python"
+    py_exe = str(venv_py) if venv_py.is_file() else "python3"
+    dual_track_py = project_dir / "dual_track.py"
 
     dossier_path = sdir / "dossier.md"
     legacy_v0_path = sdir / "v0-draft.md"
@@ -443,6 +451,26 @@ def _build_heavy_enter_prompt(
             f"{image_hint}{mn_hint}{light_log_hint}{extra_ctx}"
         )
 
+    card_protocol = (
+        "\n\n【后台静默追踪与自然断点主动提议制卡（全程遵守，无需等我提醒）】\n"
+        "- 对话过程中静默记录两档候选记忆点（不要在讲一半时打断）：\n"
+        "  1) **P0 硬卡点（`blocks` → 主牌组 `Dual-Track::"
+        f"{term}`）**：我答错、直觉偏差、关键前提记混或明确卡壳的点 → 1 卡 1 判断的极简原子 `qa`/单空 `fill`；\n"
+        "  2) **P1 半生不熟（`fuzzy` → 低负荷巩固牌组 `Dual-Track::巩固::"
+        f"{term}`）**：我听懂了但反复追问、容易混淆或需要巩固的一组点 → **把 2–4 个有内在逻辑关系的点串成 1 张串联卡**"
+        "（用 `mindmap` 树内 `{{c1::...}}` 挖空，或用多空 `fill` 串成 1 条因果链，避免拆成零碎小卡增加复习负担）。\n"
+        "- **主动提议时机**（满足任一条就在当轮回复末尾附 3–5 行 `【候选复习卡】`，否则保持安静）：\n"
+        "  ① 微任务归因结束或自测熔断补丁讲完；\n"
+        "  ② 我说「懂了 / 清楚了 / 先到这 / 差不多了」或准备更新 `state.md` 收尾前；\n"
+        "  ③ 深入追问满 3 轮或刚完成一轮核心纠偏（v0→v1）且本轮会话还没提议过制卡。\n"
+        "- **提议格式**：每条 1 行标清 `[P0·原子]` 或 `[P1·串联]`（写清串起哪几个点），末尾只附一句："
+        "「回复『制』全做、『只要P0』只做硬卡点、回编号挑选，或直接继续追问忽略。」\n"
+        f"- **我点头后同会话直出**：先读 `{rigorous_skill}` 保持正面极简（P0 题干 ≤ 65 字；P1 导图卡 `type:\"mindmap\", answer:\"\"` 且节点内含 `{{{{c1::...}}}}`，`extra` 标 `\"priority\":\"p1\",\"tier\":\"fuzzy\",\"role\":\"consolidation\"`），"
+        "把 JSON 数组写入当前工作目录 `cards-draft.json`，运行 "
+        f"`{py_exe} {dual_track_py} validate-cards cards-draft.json --slug {resolved_slug}` 自检直到退出码 0，再运行 "
+        f"`{py_exe} {dual_track_py} cards {resolved_slug} --from-json cards-draft.json -y` 自动按 P0/P1 分流推入 Anki 或收件箱。"
+    )
+
     if mode == "task":
         mode_label = "Use Mode 真实微任务（L2/L3）"
         prompt = (
@@ -451,7 +479,8 @@ def _build_heavy_enter_prompt(
             f"{files_hint}"
             "先用 3 行明确本次锁定的「当前工作抽象层」（什么已屏蔽、什么会穿透上来），"
             "然后直接给出 1 个严格限定在本层的 10-15 分钟真实微任务（不要考题轰炸，不要跨层塞底层实现题）。"
-            "等我完成后再做 2 分钟三态归因（useful / blocks / not_triggered），到停止线即收工。"
+            "等我完成后再做 2 分钟归因（useful / blocks / fuzzy / not_triggered），到停止线即收工。"
+            f"{card_protocol}"
         )
     elif mode == "probe":
         mode_label = "熔断版自适应自测"
@@ -460,6 +489,7 @@ def _build_heavy_enter_prompt(
             f"请务必先阅读 `{layered_skill}` 和 `{socratic_skill}`，严格遵守「工作抽象层锁定」与「遇阻即停熔断规则」（绝不在答不上来时继续出更难的题！）。"
             f"{files_hint}"
             "先用 2 行确认当前工作抽象层与目标水位，然后从本层最基础的 1 道轻题开始，问完停下等我答。"
+            f"{card_protocol}"
         )
     else:
         mode_label = "本层无压讲清（L1 了解默认）"
@@ -470,6 +500,7 @@ def _build_heavy_enter_prompt(
             "请按「① 本层给你的抽象契约 ② 此刻明确屏蔽不用懂的底层黑盒 ③ 会穿透上来或本层反而更重要的点 ④ 1 个本层日常路径例子」帮我讲明白，"
             "并对关键机制显式标明是 [必然约束]、[维度取舍：A⇄B（附轴两端替代方案）] 还是 [具体实现]；"
             "最后只问一句：清楚了吗？需要停在这，还是想进一个真实小任务试手？"
+            f"{card_protocol}"
         )
     return mode_label, prompt
 
@@ -497,7 +528,7 @@ def _enter_heavy(
 
     dossier_path = sdir / "dossier.md"
     legacy_v0_path = sdir / "v0-draft.md"
-    mode_label, prompt = _build_heavy_enter_prompt(term, sdir, mode=mode)
+    mode_label, prompt = _build_heavy_enter_prompt(term, sdir, mode=mode, slug=slug)
 
     if dossier_path.is_file() or legacy_v0_path.is_file():
         print(ui.fg(ui.GREEN, f"\n{ui.ICON_CHECK} 资料已就绪 → {mode_label}", bold=True))
@@ -675,7 +706,15 @@ def _cmd_cards(args: argparse.Namespace) -> int:
         print(json.dumps(cards, ensure_ascii=False, indent=2))
         return 0
 
-    print(ui.fg(ui.MAUVE, f"\n已起草 {len(cards)} 张痛点卡（保存于 {topic_dir / 'cards-draft.json'}）：\n", bold=True))
+    p0_count = sum(1 for c in cards if anki_bridge.card_priority(c) != "p1")
+    p1_count = len(cards) - p0_count
+    print(
+        ui.fg(
+            ui.MAUVE,
+            f"\n已起草 {len(cards)} 张分级卡片（P0 主牌组 {p0_count} 张 · P1 巩固 {p1_count} 张，保存于 {topic_dir / 'cards-draft.json'}）：\n",
+            bold=True,
+        )
+    )
     print(anki_bridge.format_cards_preview(cards))
 
     if args.dry_run:
@@ -690,12 +729,14 @@ def _cmd_cards(args: argparse.Namespace) -> int:
             print("已取消写入（草案已保留在 cards-draft.json）。")
             return 0
 
+    explicit_deck = bool(args.deck)
     deck_name = args.deck or f"Dual-Track::{ctx['term']}"
     try:
         if not args.apkg_only and anki_bridge.is_anki_connect_alive(url=args.anki_url):
-            res = anki_bridge.push_cards_via_anki_connect(
+            res = anki_bridge.push_cards_by_priority_via_anki_connect(
                 cards,
-                deck_name=deck_name,
+                base_deck_name=deck_name,
+                explicit_deck=explicit_deck,
                 sync_template=not args.no_sync_template,
                 template_dir=args.template_dir,
                 url=args.anki_url,
@@ -703,13 +744,23 @@ def _cmd_cards(args: argparse.Namespace) -> int:
             if args.json:
                 print(json.dumps(res, ensure_ascii=False, indent=2))
             else:
+                deck_summary = " / ".join(
+                    f"「{d['deck']}」(+{d['added']}，跳过{d['skipped']})" for d in res["decks"]
+                )
                 print(
                     ui.fg(
                         ui.GREEN,
-                        f"\n✓ 已通过 Anki-Connect 推送至牌组「{deck_name}」：新增 {res['added']} 张，跳过重复 {res['skipped']} 张（模板：{res['model']}）",
+                        f"\n✓ 已通过 Anki-Connect 推送：{deck_summary}（模板：{res['model']}）",
                         bold=True,
                     )
                 )
+                if any(d["priority"] == "p1" for d in res["decks"]):
+                    print(
+                        ui.fg(
+                            ui.SUBTEXT0,
+                            "  提示：可在 Anki 中为父牌组「Dual-Track::巩固」单独设低每日新卡上限与宽松目标保留率（如 0.85），所有主题的 P1 串联卡自动继承。",
+                        )
+                    )
             return 0
 
         if args.apkg_only:
@@ -719,30 +770,43 @@ def _cmd_cards(args: argparse.Namespace) -> int:
                 deck_name=deck_name,
                 output_path=out_path,
                 template_dir=args.template_dir,
+                split_by_priority=True,
+                explicit_deck=explicit_deck,
             )
             if args.json:
                 print(json.dumps(res, ensure_ascii=False, indent=2))
             else:
-                print(ui.fg(ui.GREEN, f"\n✓ 已导出离线包 → {res['output']}（共 {res['count']} 张，双击即可导入）", bold=True))
+                deck_summary = " / ".join(f"「{d['deck']}」({d['count']}张)" for d in res["decks"])
+                print(ui.fg(ui.GREEN, f"\n✓ 已导出离线包 → {res['output']}（{deck_summary}，双击即可导入）", bold=True))
             return 0
 
-        res = anki_bridge.enqueue_cards_to_outbox(
+        res = anki_bridge.enqueue_cards_by_priority_to_outbox(
             cards,
-            deck_name=deck_name,
+            base_deck_name=deck_name,
             slug=slug,
+            explicit_deck=explicit_deck,
             outbox_dir=args.outbox_dir,
         )
         if args.json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
         else:
+            deck_summary = " / ".join(f"「{d['deck']}」({d['count']}张)" for d in res["decks"])
+            outputs_text = "\n  ".join(res["outputs"])
             print(
                 ui.fg(
                     ui.GREEN,
-                    f"\n✓ Anki Desktop 未运行，已写入自动收件箱 → {res['output']}\n"
-                    f"  下次打开 Anki Desktop 时 `dual_track_portal` 插件会自动同步最新模板并导入 {res['count']} 张卡到「{deck_name}」（无需手动导入）。",
+                    f"\n✓ Anki Desktop 未运行，已写入自动收件箱（{deck_summary}）：\n  {outputs_text}\n"
+                    "  下次打开 Anki Desktop 时 `dual_track_portal` 插件会自动同步最新模板并分牌组导入（无需手动导入）。",
                     bold=True,
                 )
             )
+            if any(d["priority"] == "p1" for d in res["decks"]):
+                print(
+                    ui.fg(
+                        ui.SUBTEXT0,
+                        "  提示：可在 Anki 中为父牌组「Dual-Track::巩固」单独设低每日新卡上限与宽松目标保留率（如 0.85），所有主题的 P1 串联卡自动继承。",
+                    )
+                )
         return 0
     except Exception as exc:
         print(f"❌ 导出/推送失败：{exc}", file=sys.stderr)
@@ -851,7 +915,11 @@ def _cmd_validate_cards(args: argparse.Namespace) -> int:
         # Normalize in-place when --fix is requested
         if args.fix:
             path.write_text(json.dumps(cards, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"✓ 校验通过：{len(cards)} 张卡片符合 9 字段契约与最小信息原则。")
+        p0_count = sum(1 for c in cards if anki_bridge.card_priority(c) != "p1")
+        p1_count = len(cards) - p0_count
+        print(
+            f"✓ 校验通过：{len(cards)} 张卡片（P0 主牌组 {p0_count} 张 / P1 巩固 {p1_count} 张）符合 9 字段契约与精简规范。"
+        )
         return 0
     except Exception as exc:
         print(f"❌ 校验失败：{exc}", file=sys.stderr)
@@ -1291,10 +1359,13 @@ def main() -> int:
     ppr = sub.add_parser("profile", help="Show ~/learn/learner-profile.md")
     ppr.set_defaults(func=_cmd_profile)
 
-    pk = sub.add_parser("cards", help="Draft 2-4 pain-point Anki cards from state.md blocks and push/export")
+    pk = sub.add_parser(
+        "cards",
+        help="Draft P0 pain-point + P1 linked consolidation Anki cards and push/export by priority deck",
+    )
     pk.add_argument("slug", help="Staged slug, promoted repo name, or topic directory path")
-    pk.add_argument("--deck", default=None, help="Target Anki deck name (default: Dual-Track::<term>)")
-    pk.add_argument("--max-cards", type=int, default=4)
+    pk.add_argument("--deck", default=None, help="Target P0 Anki deck (default: Dual-Track::<term>; P1 -> Dual-Track::巩固::<term>)")
+    pk.add_argument("--max-cards", type=int, default=6)
     pk.add_argument("--from-json", default=None, help="Load pre-drafted JSON cards instead of calling agy")
     pk.add_argument("--interactive", "-i", action="store_true", help="Open interactive agy session to co-author cards")
     pk.add_argument("--dry-run", action="store_true", help="Draft and preview cards without pushing/exporting")

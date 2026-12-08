@@ -189,6 +189,15 @@ def test_heavy_enter_prompt_includes_light_log_when_present(tmp_path: Path) -> N
     _, prompt_with_img = dual_track._build_heavy_enter_prompt("截图测试", sdir, mode="understand")
     assert "capture.png" in prompt_with_img
 
+    # All Heavy Track modes inject silent P0/P1 tracking, proactive checkpoints, and in-session card commands
+    for mode in ("understand", "task", "probe"):
+        _, mp = dual_track._build_heavy_enter_prompt("对偶空间", sdir, mode=mode, slug="dual-space")
+        assert "【候选复习卡】" in mp
+        assert "Dual-Track::巩固::对偶空间" in mp
+        assert "validate-cards cards-draft.json --slug dual-space" in mp
+        assert "cards dual-space --from-json cards-draft.json -y" in mp
+        assert "mindmap" in mp
+
     light_img_prompt = prompts.build_light_initial_prompt(
         "截图测试",
         {"app": "Safari", "title": "论文"},

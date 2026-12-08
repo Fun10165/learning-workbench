@@ -199,3 +199,178 @@ def test_lint_card_conciseness_catches_bloated_prompts_and_options() -> None:
     assert anki_bridge.lint_card_conciseness(crisp) == []
 
 
+MIXED_TIER_DRAFT = [
+    {
+        "id": "DUAL-P0-01",
+        "type": "qa",
+        "question": "[对偶空间] 无限维空间 V 与二次对偶 V** 一定自然同构吗？",
+        "options": [],
+        "answer": "不一定，自然嵌入只是单射，未必满射（需自反性）。",
+        "notes": "[必然约束] 有限维才有 dim V = dim V**。",
+        "extra": {
+            "priority": "p0",
+            "role": "pain_point",
+            "variants": ["[对偶空间] 为什么无限维时 V 到 V** 未必满射？"],
+        },
+    },
+    {
+        "id": "DUAL-P1-01",
+        "type": "mindmap",
+        "question": "[对偶空间] 串起线性泛函、对偶基与转置算子的核心关系",
+        "options": "",
+        "answer": "",
+        "notes": "[必然约束] 转置把映射方向反转，对偶基按 Kronecker delta 唯一确定。",
+        "extra": {
+            "priority": "p1",
+            "role": "consolidation",
+            "mindmap": [
+                {
+                    "text": "对偶空间 V*",
+                    "children": [
+                        {"text": "元素：{{c1::线性泛函}} V→F"},
+                        {"text": "对偶基条件：{{c2::e^i(e_j)=δ_ij}}"},
+                        {"text": "线性映射转置方向：{{c3::W*→V*}}"},
+                    ],
+                }
+            ],
+        },
+    },
+    {
+        "id": "DUAL-P1-02",
+        "type": "fill",
+        "question": "[TCP 拥塞] 慢启动每 RTT 翻倍到 {{c1::ssthresh}}，随后进 {{c2::拥塞避免}} 线性增长，收到 {{c3::3个重复ACK}} 触发快速重传。",
+        "options": "",
+        "answer": "ssthresh||拥塞避免||3个重复ACK",
+        "notes": "[维度取舍] 用保守线性探测平衡带宽利用率与丢包抖动。",
+        "extra": {"tier": "fuzzy"},
+    },
+]
+
+
+def test_p0_p1_mindmap_and_chained_fill_validation_and_lint() -> None:
+    cards = anki_bridge.parse_and_validate_cards(
+        MIXED_TIER_DRAFT,
+        slug="对偶空间",
+        topic_repo="_staging/对偶空间",
+    )
+    assert len(cards) == 3
+    assert anki_bridge.card_priority(cards[0]) == "p0"
+    assert anki_bridge.card_priority(cards[1]) == "p1"
+    assert anki_bridge.card_priority(cards[2]) == "p1"
+
+    assert "priority::p0" in cards[0]["tags"]
+    assert "tier::block" in cards[0]["tags"]
+    assert "priority::p1" in cards[1]["tags"]
+    assert "tier::fuzzy" in cards[1]["tags"]
+    assert "linked" in cards[1]["tags"]
+    assert "linked" in cards[2]["tags"]
+    assert cards[1]["answer"] == ""
+    assert anki_bridge.lint_card_conciseness(cards) == []
+
+    preview = anki_bridge.format_cards_preview(cards)
+    assert "[P0·主牌组]" in preview
+    assert "[P1·巩固·串联]" in preview
+    assert "导图:" in preview
+
+    # Mindmap without any cloze must fail active-recall conciseness lint
+    passive_map = anki_bridge.parse_and_validate_cards(
+        [
+            {
+                "id": "MM-BAD",
+                "type": "mindmap",
+                "question": "[测试] 仅展示结构不挖空",
+                "answer": "",
+                "extra": {
+                    "priority": "p1",
+                    "mindmap": [{"text": "根", "children": [{"text": "纯文本分支"}]}],
+                },
+            }
+        ],
+        slug="test",
+        topic_repo="test",
+    )
+    errs = anki_bridge.lint_card_conciseness(passive_map)
+    assert any("挖空" in e for e in errs)
+
+
+def test_split_cards_by_deck_routes_p0_and_p1_cleanly(tmp_path: Path, monkeypatch: Any) -> None:
+    cards = anki_bridge.parse_and_validate_cards(
+        MIXED_TIER_DRAFT,
+        slug="对偶空间",
+        topic_repo="_staging/对偶空间",
+    )
+
+    groups_default = anki_bridge.split_cards_by_deck(cards, "Dual-Track::对偶空间", explicit_deck=False)
+    assert [(p, d, len(sub)) for p, d, sub in groups_default] == [
+        ("p0", "Dual-Track::对偶空间", 1),
+        ("p1", "Dual-Track::巩固::对偶空间", 2),
+    ]
+
+    groups_custom = anki_bridge.split_cards_by_deck(cards, "Math::Linear", explicit_deck=True)
+    assert [(p, d, len(sub)) for p, d, sub in groups_custom] == [
+        ("p0", "Math::Linear", 1),
+        ("p1", "Math::Linear::巩固", 2),
+    ]
+
+    # Outbox writes two distinct non-colliding JSON files in the same second
+    out_res = anki_bridge.enqueue_cards_by_priority_to_outbox(
+        cards,
+        base_deck_name="Dual-Track::对偶空间",
+        slug="对偶空间",
+        outbox_dir=tmp_path / "outbox",
+    )
+    assert out_res["count"] == 3
+    assert len(out_res["outputs"]) == 2
+    assert len(set(out_res["outputs"])) == 2
+    decks_in_files = {json.loads(Path(p).read_text(encoding="utf-8"))["deck"] for p in out_res["outputs"]}
+    assert decks_in_files == {"Dual-Track::对偶空间", "Dual-Track::巩固::对偶空间"}
+
+    # Anki-Connect pushes both decks while syncing the template only once
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_invoke(action: str, params: dict[str, Any] | None = None, **_kw: Any) -> Any:
+        calls.append((action, params or {}))
+        if action == "modelNames":
+            return ["Anki Open Template Test Model"]
+        if action == "modelTemplates":
+            return {"Late Template": {"Front": "", "Back": ""}}
+        if action == "addNotes":
+            return list(range(1, len((params or {}).get("notes", [])) + 1))
+        return None
+
+    monkeypatch.setattr(anki_bridge, "anki_connect_invoke", fake_invoke)
+    push_res = anki_bridge.push_cards_by_priority_via_anki_connect(
+        cards,
+        base_deck_name="Dual-Track::对偶空间",
+        sync_template=True,
+        template_dir=_make_template_dir(tmp_path),
+    )
+    assert push_res["added"] == 3
+    assert [d["deck"] for d in push_res["decks"]] == ["Dual-Track::对偶空间", "Dual-Track::巩固::对偶空间"]
+    assert sum(1 for a, _ in calls if a == "updateModelTemplates") == 1
+    assert sum(1 for a, _ in calls if a == "createDeck") == 2
+
+    # Multi-deck .apkg export places cards into both decks in a single package
+    apkg_path = tmp_path / "dual.apkg"
+    apkg_res = anki_bridge.export_cards_apkg(
+        cards,
+        deck_name="Dual-Track::对偶空间",
+        output_path=apkg_path,
+        template_dir=_make_template_dir(tmp_path),
+        split_by_priority=True,
+    )
+    assert apkg_path.is_file()
+    assert [d["deck"] for d in apkg_res["decks"]] == ["Dual-Track::对偶空间", "Dual-Track::巩固::对偶空间"]
+    with zipfile.ZipFile(apkg_path) as zf:
+        zf.extract("collection.anki2", tmp_path)
+    con = sqlite3.connect(tmp_path / "collection.anki2")
+    try:
+        decks_json = json.loads(con.execute("SELECT decks FROM col").fetchone()[0])
+        deck_names = {d["name"] for d in decks_json.values()}
+    finally:
+        con.close()
+    assert "Dual-Track::对偶空间" in deck_names
+    assert "Dual-Track::巩固::对偶空间" in deck_names
+
+
+
