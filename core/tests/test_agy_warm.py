@@ -64,7 +64,7 @@ def test_warm_daemon_prewarms_reuses_multiturn_and_replenishes(tmp_path: Path) -
     with tempfile.TemporaryDirectory(prefix="aw-") as short_dir:
         sock = Path(short_dir) / "w.sock"
         daemon = agy_warm.AgyWarmDaemon(
-            model="gemini-4-carbon-low",
+            model="gemini-4-hydrogen-low",
             socket_path=sock,
             cwd=tmp_path,
             spawner=_make_fake_spawner(tmp_path),
@@ -81,7 +81,7 @@ def test_warm_daemon_prewarms_reuses_multiturn_and_replenishes(tmp_path: Path) -
             deltas_t2: list[str] = []
             inits: list[str] = []
 
-            with agy_runner.LightSession(model="gemini-4-carbon-low", socket_path=sock) as sess:
+            with agy_runner.LightSession(model="gemini-4-hydrogen-low", socket_path=sock) as sess:
                 r1 = sess.send_turn("hello", on_delta=deltas_t1.append, on_init=inits.append)
                 assert r1["prewarmed"] is True
                 assert f"pid={first_standby_pid} turn=1: hello" == r1["response"]
@@ -119,7 +119,7 @@ def test_light_session_falls_back_cleanly_when_daemon_absent(
     )
 
     missing_sock = tmp_path / "nonexistent.sock"
-    with agy_runner.LightSession(model="gemini-4-carbon-low", socket_path=missing_sock) as sess:
+    with agy_runner.LightSession(model="gemini-4-hydrogen-low", socket_path=missing_sock) as sess:
         r1 = sess.send_turn("direct-1")
         r2 = sess.send_turn("direct-2")
         assert r1["prewarmed"] is False

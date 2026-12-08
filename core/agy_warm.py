@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-DEFAULT_LIGHT_MODEL = os.environ.get("DUAL_TRACK_LIGHT_MODEL", "gemini-4-carbon-low")
+DEFAULT_LIGHT_MODEL = os.environ.get("DUAL_TRACK_LIGHT_MODEL", "gemini-4-hydrogen-low")
 STANDBY_MAX_AGE_SECONDS = 6 * 3600
 
 
