@@ -397,7 +397,7 @@ def _build_heavy_enter_prompt(
 ) -> tuple[str, str]:
     """Build `(mode_label, initial_prompt)` for handing off a staging concept into Heavy Track."""
     base_skills = skills_dir or (Path.home() / ".gemini" / "config" / "skills")
-    layered_skill = base_skills / "layered-use-learning" / "SKILL.md"
+    guided_skill = base_skills / "guided-concept-learning" / "SKILL.md"
     socratic_skill = base_skills / "socratic-tutor" / "SKILL.md"
     rigorous_skill = base_skills / "rigorous-anki-card-authoring" / "SKILL.md"
 
@@ -451,6 +451,16 @@ def _build_heavy_enter_prompt(
             f"{image_hint}{mn_hint}{light_log_hint}{extra_ctx}"
         )
 
+    style_guard = (
+        "表达要求：全程说正常、平等、流畅的汉语，直接按机制本身讲清楚；"
+        "信息密度要合适——一次回复只推进 1–2 个核心主线，单次引入的陌生概念尽量少（全新概念一般不超过 3 个，其余尽量从已有知识自然引出），"
+        "不要一口气倾倒长篇大论或把全套细节一次堆完，没展开的分支留给后续追问或迭代；"
+        "禁止使用「不是……而是……」「要……而不是……」这类对比否定句式，禁止比喻式术语（如把概念硬比成候车室/钞票碎片/单向锁）、生造词、拟人动词和说教口气；"
+        "禁止硬套固定分栏公文模板或方括号标签（如 `[必然约束]`/`[维度取舍]`/`[具体实现]`），"
+        "把「被问题逼出的必要设计」和「人为选择的假设及替代路线」按 `guided-concept-learning` 的「假设与取舍契约」用自然文字分开写清即可；"
+        "每个新术语、符号和缩写都在首次出现处先交代定义再使用。"
+    )
+
     card_protocol = (
         "\n\n【后台静默追踪与自然断点主动提议制卡（全程遵守，无需等我提醒）】\n"
         "- 对话过程中静默记录两档候选记忆点（不要在讲一半时打断）：\n"
@@ -458,7 +468,7 @@ def _build_heavy_enter_prompt(
         f"{term}`）**：我答错、直觉偏差、关键前提记混或明确卡壳的点 → 1 卡 1 判断的极简原子 `qa`/单空 `fill`；\n"
         "  2) **P1 半生不熟（`fuzzy` → 低负荷巩固牌组 `Dual-Track::巩固::"
         f"{term}`）**：我听懂了但反复追问、容易混淆或需要巩固的一组点 → **把 2–4 个有内在逻辑关系的点串成 1 张串联卡**"
-        "（用 `mindmap` 树内 `{{c1::...}}` 挖空，或用多空 `fill` 串成 1 条因果链，避免拆成零碎小卡增加复习负担）。\n"
+        "（用 `mindmap` 树内 `{{c1::...}}` 挖空，或用多空 `fill` 串成 1 条因果链，减少复习负担）。\n"
         "- **主动提议时机**（满足任一条就在当轮回复末尾附 3–5 行 `【候选复习卡】`，否则保持安静）：\n"
         "  ① 微任务归因结束或自测熔断补丁讲完；\n"
         "  ② 我说「懂了 / 清楚了 / 先到这 / 差不多了」或准备更新 `state.md` 收尾前；\n"
@@ -472,34 +482,36 @@ def _build_heavy_enter_prompt(
     )
 
     if mode == "task":
-        mode_label = "Use Mode 真实微任务（L2/L3）"
+        mode_label = "真实微任务实操"
         prompt = (
-            f"我进入「{term}」的重线【真实任务驱动模式（Use Mode）】。"
-            f"请务必先阅读 `{layered_skill}`，严格遵守「工作抽象层契约」与「Use Mode 真实任务循环」。"
-            f"{files_hint}"
-            "先用 3 行明确本次锁定的「当前工作抽象层」（什么已屏蔽、什么会穿透上来），"
-            "然后直接给出 1 个严格限定在本层的 10-15 分钟真实微任务（不要考题轰炸，不要跨层塞底层实现题）。"
-            "等我完成后再做 2 分钟归因（useful / blocks / fuzzy / not_triggered），到停止线即收工。"
+            f"我进入「{term}」的重线【真实微任务模式】。"
+            f"请先阅读 `{guided_skill}`。{files_hint}"
+            f"{style_guard}"
+            "先用 1–2 句自然确认本次停留的层次（使用 / 设计 / 实现；不跨层塞无关底层细节），"
+            "然后直接给 1 个匹配本层的 10–15 分钟真实小任务，过程中只在我卡住时当副驾解答，不做连环考题轰炸；"
+            "完成后一起快速盘点哪些用通了（useful）、哪些卡住了（blocks）、哪些还不熟（fuzzy）。"
             f"{card_protocol}"
         )
     elif mode == "probe":
-        mode_label = "熔断版自适应自测"
+        mode_label = "自适应自测（遇阻即停）"
         prompt = (
-            f"我进入「{term}」的重线【熔断版自测模式】。"
-            f"请务必先阅读 `{layered_skill}` 和 `{socratic_skill}`，严格遵守「工作抽象层锁定」与「遇阻即停熔断规则」（绝不在答不上来时继续出更难的题！）。"
-            f"{files_hint}"
-            "先用 2 行确认当前工作抽象层与目标水位，然后从本层最基础的 1 道轻题开始，问完停下等我答。"
+            f"我进入「{term}」的重线【自测模式】。"
+            f"请先阅读 `{guided_skill}` 和 `{socratic_skill}`。{files_hint}"
+            f"{style_guard}"
+            "请严格留在我当前关心的层次，从本层最基础的 1 道具体问题开始，问完停下等我答；"
+            "只要我连续 1–2 题卡壳或说停，立刻中止升级追问，当场用 2–3 句正常话补清原理。"
             f"{card_protocol}"
         )
     else:
-        mode_label = "本层无压讲清（L1 了解默认）"
+        mode_label = "概念讲清（guided-concept-learning）"
         prompt = (
-            f"我进入「{term}」的重线【无压讲清模式（L1 了解）】。"
-            f"请务必先阅读 `{layered_skill}`，严格遵守「工作抽象层契约」与「知识持久度三阶标定」（只讲当前工作层，严禁考题轰炸，严禁擅自倾倒被屏蔽的底层细节）。"
+            f"我进入「{term}」的重线讲解。"
+            f"请务必先阅读 `{guided_skill}`，严格遵守其中的总契约、术语定义契约、假设与取舍契约与写作纪律（以及单次讲解 / 敏捷学习模式）。"
             f"{files_hint}"
-            "请按「① 本层给你的抽象契约 ② 此刻明确屏蔽不用懂的底层黑盒 ③ 会穿透上来或本层反而更重要的点 ④ 1 个本层日常路径例子」帮我讲明白，"
-            "并对关键机制显式标明是 [必然约束]、[维度取舍：A⇄B（附轴两端替代方案）] 还是 [具体实现]；"
-            "最后只问一句：清楚了吗？需要停在这，还是想进一个真实小任务试手？"
+            f"{style_guard}"
+            "若轻线里的方向已经明确，直接顺着往下讲清核心动机、一个贯穿始终的具体日常例子、精确定义与判定规则，以及哪些是问题逼出的必要设计、哪些是可以别选的假设与边界（不考题轰炸，不擅自下钻无关底层细节）；"
+            "若我真正关心的层次（怎么用 / 怎么设计 / 怎么实现）还不明确，先只问 1 个最关键的澄清问题再展开；"
+            "如果我后续想继续深挖到 v1+，优先用反例驱动共同建构：先抛旧模型的具体破裂场景，让我用大白话试着修，再诚实指出对错与漏掉的依赖。"
             f"{card_protocol}"
         )
     return mode_label, prompt

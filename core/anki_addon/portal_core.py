@@ -153,7 +153,7 @@ def build_launch_prompt(
     lapses: int = 0,
 ) -> str:
     skills_dir = Path.home() / ".gemini" / "config" / "skills"
-    layered = skills_dir / "layered-use-learning" / "SKILL.md"
+    guided_skill = skills_dir / "guided-concept-learning" / "SKILL.md"
     anki_skill = skills_dir / "rigorous-anki-card-authoring" / "SKILL.md"
     q_snip = question.strip().replace("\n", " ")[:140]
 
@@ -161,22 +161,21 @@ def build_launch_prompt(
         return (
             f"我在 Anki 复习主题「{topic_name}」的卡片 #{card_id}（已遗忘 {lapses} 次）时反复卡壳。"
             f"题干：「{q_snip}」。"
-            f"请先阅读 `{layered}` 与 `{anki_skill}`，再读本目录的 README.md / v0-draft.md / state.md："
-            "1) 先用 3 行大白话诊断为什么这张卡成了水蛭（是概念没懂、抽象层错位、还是卡本身问法有歧义/过胖）；"
-            "2) 给我 1 个针对该盲区的小重构方案（重讲关键区分点，或把它改写成更干净的 1-2 张痛点卡）。"
+            f"请先阅读 `{guided_skill}` 与 `{anki_skill}`，再读本目录的 README.md / dossier.md / state.md："
+            "1) 用 3 行正常大白话诊断为什么这张卡成了水蛭（概念没懂、层次错位，还是题面有歧义或塞得太胖）；"
+            "2) 给 1 个针对该盲区的重构方案（重讲关键区分点，或拆改成 1–2 张更干净的卡片）。"
         )
     if mode == "understand":
         return (
-            f"我从 Anki 卡片 #{card_id}（「{q_snip}」）跳回主题「{topic_name}」的无压重讲模式。"
-            f"请先阅读 `{layered}` 及本目录的 README.md / v0-draft.md / state.md。"
-            "只锁定当前工作抽象层，用大白话和 1 个具体例子把这张卡背后的核心区分讲清（严禁考题轰炸），"
-            "并标明属于 [必然约束]、[维度取舍] 还是 [具体实现]。"
+            f"我从 Anki 卡片 #{card_id}（「{q_snip}」）跳回主题「{topic_name}」重讲。"
+            f"请先阅读 `{guided_skill}` 及本目录的 README.md / dossier.md / state.md。"
+            "留在我当前关心的层次，用正常大白话和 1 个具体例子讲清这张卡背后的因果与关键区分（不搞考题轰炸，不用松散比喻，也不用方括号标签），"
+            "顺带说清这里是被问题逼出的必要做法，还是有替代方案的设计选择。"
         )
     return (
-        f"我从 Anki 卡片 #{card_id}（「{q_snip}」）跳回主题「{topic_name}」的实操 / 深挖模式（Use Mode）。"
-        f"请先阅读 `{layered}` 及本目录的 README.md / v0-draft.md / state.md。"
-        "这张卡已进入巩固期或我想做迁移检验：请直接给我 1 个 10-15 分钟、严格匹配当前工作抽象层的真实微任务（而非死记背诵题），"
-        "完成后帮我更新 state.md 的 useful / blocks 归因。"
+        f"我从 Anki 卡片 #{card_id}（「{q_snip}」）跳回主题「{topic_name}」的实操模式。"
+        f"请先阅读 `{guided_skill}` 及本目录的 README.md / dossier.md / state.md。"
+        "请直接给 1 个 10–15 分钟、匹配当前层次的真实小任务，完成后帮我更新 state.md 的 useful / blocks / fuzzy。"
     )
 
 
