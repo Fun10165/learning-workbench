@@ -168,3 +168,19 @@ def test_fork_parser_cjk_wrap_and_prompt_builders() -> None:
         "profile",
     )
     assert "200 中文字" in p
+
+
+def test_heavy_enter_prompt_includes_light_log_when_present(tmp_path: Path) -> None:
+    sdir = tmp_path / "苏格拉底教学法"
+    sdir.mkdir()
+    (sdir / "dossier.md").write_text("# dossier\n", encoding="utf-8")
+
+    _, prompt_without = dual_track._build_heavy_enter_prompt("苏格拉底教学法", sdir, mode="understand")
+    assert "dossier.md" in prompt_without
+    assert "steering.jsonl" in prompt_without
+    assert "light-log.md" not in prompt_without
+
+    (sdir / "light-log.md").write_text("### Light (Initial)\n示例回答\n", encoding="utf-8")
+    _, prompt_with = dual_track._build_heavy_enter_prompt("苏格拉底教学法", sdir, mode="understand")
+    assert "light-log.md" in prompt_with
+    assert "跳过轻线里重复的基础铺垫" in prompt_with

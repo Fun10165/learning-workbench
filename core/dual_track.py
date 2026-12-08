@@ -347,41 +347,49 @@ def _cmd_capture(args: argparse.Namespace) -> int:
             staging.append_light_log(sdir, "Light (Follow-up)", reply)
 
 
-def _enter_heavy(
-    slug: str,
+def _build_heavy_enter_prompt(
+    term: str,
+    sdir: Path,
     *,
     mode: str = "understand",
-    heavy_model: str,
-    learn_dir: Path | None,
-) -> None:
-    paths = staging.get_paths(learn_dir)
-    sdir = paths["staging_root"] / slug
-    if not sdir.is_dir():
-        raise FileNotFoundError(f"Staging dir not found: {sdir}")
-    st = staging.read_heavy_status(sdir)
-    meta = (
-        json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
-        if (sdir / "meta.json").is_file()
-        else {"term": slug}
-    )
-    term = str(meta.get("term") or slug)
-    heavy_conv_id = st.get("heavy_conv_id") or meta.get("heavy_conv_id")
-    _touch_learning_session(slug, learn_dir, f"enter_{mode}")
-
-    skills_dir = Path.home() / ".gemini" / "config" / "skills"
-    layered_skill = skills_dir / "layered-use-learning" / "SKILL.md"
-    socratic_skill = skills_dir / "socratic-tutor" / "SKILL.md"
+    skills_dir: Path | None = None,
+) -> tuple[str, str]:
+    """Build `(mode_label, initial_prompt)` for handing off a staging concept into Heavy Track."""
+    base_skills = skills_dir or (Path.home() / ".gemini" / "config" / "skills")
+    layered_skill = base_skills / "layered-use-learning" / "SKILL.md"
+    socratic_skill = base_skills / "socratic-tutor" / "SKILL.md"
 
     dossier_path = sdir / "dossier.md"
     legacy_v0_path = sdir / "v0-draft.md"
+    light_log_path = sdir / "light-log.md"
     refs_path = sdir / "screenpipe-refs.jsonl"
-    extra_ctx = "；若本目录有 screenpipe-refs.jsonl，可运行 `learn-ctx query <slug> --json` 实时拉取完整外部观看/音频记录" if refs_path.is_file() else ""
+
+    light_log_hint = (
+        "同时请一并读取本目录的 `light-log.md`（记录了刚才在轻线里的完整问答和已经举过的例子），"
+        "直接顺着已聊到的点往下接，跳过轻线里重复的基础铺垫和相同例子；"
+        if light_log_path.is_file()
+        else ""
+    )
+    extra_ctx = (
+        "若本目录有 `screenpipe-refs.jsonl`，可运行 `learn-ctx query <slug> --json` 实时拉取完整外部观看/音频记录；"
+        if refs_path.is_file()
+        else ""
+    )
     if dossier_path.is_file():
-        files_hint = f"后台已提前备好一手资料档案 `dossier.md`（以及 `sources.json` 和 `steering.jsonl`），请直接读取并复用已核验资料立即进入交流，无需重新慢搜{extra_ctx}。"
+        files_hint = (
+            "后台已提前备好一手资料档案 `dossier.md`（以及 `sources.json` 和 `steering.jsonl`），"
+            f"请直接读取并复用已核验资料立即进入交流，无需重新慢搜。{light_log_hint}{extra_ctx}"
+        )
     elif legacy_v0_path.is_file():
-        files_hint = f"先读取本目录的 v0-draft.md、sources.json 和 steering.jsonl（若已读过直接复用）{extra_ctx}。"
+        files_hint = (
+            "先读取本目录的 `v0-draft.md`、`sources.json` 和 `steering.jsonl`（若已读过直接复用）。"
+            f"{light_log_hint}{extra_ctx}"
+        )
     else:
-        files_hint = f"重线资料尚在搜集中，请先读取本目录的 sources.json 和 steering.jsonl{extra_ctx}。"
+        files_hint = (
+            "重线资料尚在搜集中，请先读取本目录的 `sources.json` 和 `steering.jsonl`。"
+            f"{light_log_hint}{extra_ctx}"
+        )
 
     if mode == "task":
         mode_label = "Use Mode 真实微任务（L2/L3）"
@@ -411,6 +419,33 @@ def _enter_heavy(
             "并对关键机制显式标明是 [必然约束]、[维度取舍：A⇄B（附轴两端替代方案）] 还是 [具体实现]；"
             "最后只问一句：清楚了吗？需要停在这，还是想进一个真实小任务试手？"
         )
+    return mode_label, prompt
+
+
+def _enter_heavy(
+    slug: str,
+    *,
+    mode: str = "understand",
+    heavy_model: str,
+    learn_dir: Path | None,
+) -> None:
+    paths = staging.get_paths(learn_dir)
+    sdir = paths["staging_root"] / slug
+    if not sdir.is_dir():
+        raise FileNotFoundError(f"Staging dir not found: {sdir}")
+    st = staging.read_heavy_status(sdir)
+    meta = (
+        json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
+        if (sdir / "meta.json").is_file()
+        else {"term": slug}
+    )
+    term = str(meta.get("term") or slug)
+    heavy_conv_id = st.get("heavy_conv_id") or meta.get("heavy_conv_id")
+    _touch_learning_session(slug, learn_dir, f"enter_{mode}")
+
+    dossier_path = sdir / "dossier.md"
+    legacy_v0_path = sdir / "v0-draft.md"
+    mode_label, prompt = _build_heavy_enter_prompt(term, sdir, mode=mode)
 
     if dossier_path.is_file() or legacy_v0_path.is_file():
         print(ui.fg(ui.GREEN, f"\n{ui.ICON_CHECK} 资料已就绪 → {mode_label}", bold=True))
