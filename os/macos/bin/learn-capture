@@ -114,8 +114,11 @@ launch_popup() {
     open -na "/Applications/Ghostty.app" --args \
       --config-file="$MACOS_DIR/ghostty-popup.conf" \
       -e "$@"
-  else
+  elif [[ -t 1 ]]; then
     exec "$@"
+  else
+    osascript -e 'display notification "未找到 Kitty 或 Ghostty，请先执行：brew install --cask kitty" with title "Learning Workbench"' 2>/dev/null || true
+    exit 1
   fi
 }
 
