@@ -25,10 +25,21 @@ learning-workbench/
 │       ├── karabiner-rule.template.json   # 全局划词与提问快捷键模板
 │       ├── kitty-popup.conf / ghostty-popup.conf
 │       └── launchagents/         # macOS 后台服务 plist 模板（零硬编码路径与密钥）
-└── scripts/
-    ├── install.py                # 本机一键安装与软链迁移（默认 dry-run）
-    └── check_all.py              # 统一门禁：隐私/密钥检查 + pytest + go vet / go test -race
+├── scripts/
+│   ├── install.py                # 本机一键安装与软链迁移（默认 dry-run）
+│   └── check_all.py              # 统一门禁：隐私/密钥检查 + pytest + go vet / go test -race
+└── docs/
+    └── ideas.md                  # 暂存的后续构想（未实现）
 ```
+
+## 默认快捷键（macOS / Karabiner）
+
+| 快捷键 | 动作 |
+| :--- | :--- |
+| **`右 Command + J`** | 唤起 macOS 交互框选截图（`screencapture -i`），松手直接进入轻重双线看图解惑（`Esc` 取消） |
+| **`右 Command + K`** | 直接弹窗手输概念或问题（不碰剪贴板） |
+| **`右 Command + L`** | 划词自动复制并弹出轻重双线学习卡片 |
+| **`右 Command + Shift + L`** | 划词自动复制并静默加入后台重线备料池 |
 
 ## 快速开始（macOS）
 

@@ -15,9 +15,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -95,8 +97,13 @@ def _print_header(
     sources: dict[str, Any],
     *,
     clear_screen: bool = False,
+    has_image: bool = False,
 ) -> None:
-    print(ui.render_header(term, capture_info, sources, clear_screen=clear_screen))
+    print(
+        ui.render_header(
+            term, capture_info, sources, clear_screen=clear_screen, has_image=has_image
+        )
+    )
 
 
 def _touch_learning_session(slug: str, learn_dir: Path | None, reason: str, ttl: str = "45m") -> None:
@@ -160,7 +167,16 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         args.title = args.title or c_title
         args.url = args.url or c_url
 
+    image_arg = getattr(args, "image", None)
+    image_src: Path | None = Path(image_arg).expanduser() if image_arg else None
+    if image_src is not None and not image_src.is_file():
+        print(f"❌ 截图文件不存在：{image_src}", file=sys.stderr)
+        return 1
+
     term = " ".join(args.term).strip()
+    if not term and image_src is not None:
+        ts_label = time.strftime("%m%d-%H%M%S")
+        term = f"截图 {args.app} {ts_label}".strip() if args.app else f"截图 {ts_label}"
     if not term and not args.ask and not sys.stdin.isatty():
         term = sys.stdin.read().strip()
     if not term and (args.ask or sys.stdin.isatty()):
@@ -191,6 +207,19 @@ def _cmd_capture(args: argparse.Namespace) -> int:
     )
     slug = capture_info["slug"]
     sdir = Path(capture_info["staging_dir"])
+
+    staged_image: Path | None = None
+    if image_src is not None:
+        staged_image = sdir / "capture.png"
+        shutil.copy2(image_src, staged_image)
+        cache_dir = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "learning-workbench"
+        try:
+            if image_src.resolve().is_relative_to(cache_dir.resolve()):
+                image_src.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if args.popup:
+            ui.set_window_title(f"Quick Learn - {term[:40]}")
 
     # Phase H1: instant deterministic local retrieval (<150ms)
     sources = staging.run_h1_local_retrieval(
@@ -230,7 +259,13 @@ def _cmd_capture(args: argparse.Namespace) -> int:
     # Start/extend on-demand Screenpipe learning session (audio + accessibility, no pixel screenshots)
     _touch_learning_session(slug, args.learn_dir, "learn_capture")
 
-    _print_header(term, capture_info, sources, clear_screen=args.popup)
+    _print_header(
+        term,
+        capture_info,
+        sources,
+        clear_screen=args.popup,
+        has_image=staged_image is not None,
+    )
 
     initial_prompt = prompts.build_light_initial_prompt(
         term=term,
@@ -238,13 +273,15 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         capture_info=capture_info,
         sources=sources,
         profile=profile,
+        image_path=staged_image,
     )
 
     def _on_init(cid: str) -> None:
         staging.update_capture_fields(slug, learn_dir=args.learn_dir, light_conv_id=cid)
 
+    spinner_label = "看图解析中…" if staged_image is not None else "速解中…"
     with agy_runner.LightSession(model=args.light_model, cwd=sdir) as light_session:
-        with ui.LiveStreamPrinter("速解中…", parse_forks=True, leading_blank=True) as stream_ui:
+        with ui.LiveStreamPrinter(spinner_label, parse_forks=True, leading_blank=True) as stream_ui:
             result = light_session.send_turn(
                 initial_prompt,
                 on_delta=stream_ui.write,
@@ -364,8 +401,14 @@ def _build_heavy_enter_prompt(
     dossier_path = sdir / "dossier.md"
     legacy_v0_path = sdir / "v0-draft.md"
     light_log_path = sdir / "light-log.md"
+    capture_img_path = sdir / "capture.png"
     refs_path = sdir / "screenpipe-refs.jsonl"
 
+    image_hint = (
+        "本目录包含用户框选的原始截图 `capture.png`，如尚未查看请先调用 `read_file` 看图；"
+        if capture_img_path.is_file()
+        else ""
+    )
     light_log_hint = (
         "同时请一并读取本目录的 `light-log.md`（记录了刚才在轻线里的完整问答和已经举过的例子），"
         "直接顺着已聊到的点往下接，跳过轻线里重复的基础铺垫和相同例子；"
@@ -380,17 +423,17 @@ def _build_heavy_enter_prompt(
     if dossier_path.is_file():
         files_hint = (
             "后台已提前备好一手资料档案 `dossier.md`（以及 `sources.json` 和 `steering.jsonl`），"
-            f"请直接读取并复用已核验资料立即进入交流，无需重新慢搜。{light_log_hint}{extra_ctx}"
+            f"请直接读取并复用已核验资料立即进入交流，无需重新慢搜。{image_hint}{light_log_hint}{extra_ctx}"
         )
     elif legacy_v0_path.is_file():
         files_hint = (
             "先读取本目录的 `v0-draft.md`、`sources.json` 和 `steering.jsonl`（若已读过直接复用）。"
-            f"{light_log_hint}{extra_ctx}"
+            f"{image_hint}{light_log_hint}{extra_ctx}"
         )
     else:
         files_hint = (
             "重线资料尚在搜集中，请先读取本目录的 `sources.json` 和 `steering.jsonl`。"
-            f"{light_log_hint}{extra_ctx}"
+            f"{image_hint}{light_log_hint}{extra_ctx}"
         )
 
     if mode == "task":
@@ -1029,6 +1072,7 @@ def main() -> int:
     pc.add_argument("--title", default="", help="Window/page title")
     pc.add_argument("--url", default="", help="Browser URL if applicable")
     pc.add_argument("--ctx-file", type=Path, default=None, help="Async TSV file containing app/title/url")
+    pc.add_argument("--image", type=Path, default=None, help="Screenshot/image file path to explain")
     pc.add_argument("--silent", action="store_true", help="Queue Heavy Track quietly without Light UI")
     pc.add_argument("--ask", action="store_true", help="Prompt interactively for a term/question inside the popup")
     pc.add_argument("--popup", action="store_true", help="Clear screen for clean popup card mode")

@@ -45,6 +45,8 @@ def build_light_initial_prompt(
     capture_info: dict[str, Any],
     sources: dict[str, Any],
     profile: str,
+    *,
+    image_path: Path | None = None,
 ) -> str:
     ctx_parts = [
         f"来源应用={context.get('app') or '未知'}",
@@ -59,9 +61,14 @@ def build_light_initial_prompt(
             f"（首次见于 {capture_info.get('first_seen', '')[:10]}），"
             f"已有后台资料档案={'是' if capture_info.get('has_dossier') else '否'}。\n"
         )
+    image_note = ""
+    if image_path is not None:
+        image_note = (
+            f"\n截图文件：`{image_path}`（用户刚框选了屏幕截图；请先调用 1 次 `read_file` 看清图中的核心概念、公式、代码、报错、图表或事件，再按下方 6 行格式回答）\n"
+        )
 
     return f"""概念：{term}
-上下文：{" | ".join(ctx_parts)}{repeat_note}
+上下文：{" | ".join(ctx_parts)}{repeat_note}{image_note}
 本地命中：
 {_format_sources_compact(sources)}
 
@@ -104,7 +111,13 @@ def build_heavy_h2_prompt(
 ) -> str:
     dossier_path = staging_dir / "dossier.md"
     sources_path = staging_dir / "sources.json"
+    capture_img = staging_dir / "capture.png"
     mineru_cli = Path.home() / "Developer" / "mineru_ocrmypdf" / "mineru_batch.py"
+    image_step = (
+        f"0. **先看用户截图**：请先调用 `read_file` 读取 `{capture_img}`（并可参考同目录 `light-log.md`），准确识别截图里的核心主题、公式、报错、代码或文献后再开展搜集。\n"
+        if capture_img.is_file()
+        else ""
+    )
 
     return f"""你是用户的「重线一手资料预搜集引擎」。请围绕捕获概念「{term}」提前搜集并核验高质量一手资料，写入文件：`{dossier_path}`，让用户稍后进入交互重线时零等待、立即开讲。
 
@@ -123,7 +136,7 @@ def build_heavy_h2_prompt(
 {_format_sources_compact(sources)}
 
 ## 你的工作步骤（高效克制，重质不重量）
-1. **核验本地书库（按需）**：若本地书库有相关书籍，可用 shell 调用 `cd {mineru_cli.parent} && uv run mineru_batch.py search "<关键词>"` 或 `uv run mineru_batch.py page <book_id> <page_no> --context 1` 核对原书定义、定理、公式与精确页码。
+{image_step}1. **核验本地书库（按需）**：若本地书库有相关书籍，可用 shell 调用 `cd {mineru_cli.parent} && uv run mineru_batch.py search "<关键词>"` 或 `uv run mineru_batch.py page <book_id> <page_no> --context 1` 核对原书定义、定理、公式与精确页码。
 2. **检索权威一手来源**：做 1–3 次精准 `search_web`，优先找标准原文（RFC/ISO/POSIX/法条）、官方文档、经典教材、原始论文或权威手册；拒绝低质量二手博客，不编造出处或版本号。
 3. **落盘资料档案 `{dossier_path}`**（严格客观、紧凑、可追溯，不写教学说教、不写考题）：
    - `# {term} · 一手资料档案`

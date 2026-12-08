@@ -184,3 +184,28 @@ def test_heavy_enter_prompt_includes_light_log_when_present(tmp_path: Path) -> N
     _, prompt_with = dual_track._build_heavy_enter_prompt("苏格拉底教学法", sdir, mode="understand")
     assert "light-log.md" in prompt_with
     assert "跳过轻线里重复的基础铺垫" in prompt_with
+
+    (sdir / "capture.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    _, prompt_with_img = dual_track._build_heavy_enter_prompt("截图测试", sdir, mode="understand")
+    assert "capture.png" in prompt_with_img
+
+    light_img_prompt = prompts.build_light_initial_prompt(
+        "截图测试",
+        {"app": "Safari", "title": "论文"},
+        {"is_repeat": False},
+        {"book_hits": [], "learn_repos": []},
+        "profile",
+        image_path=sdir / "capture.png",
+    )
+    assert "read_file" in light_img_prompt
+    assert str(sdir / "capture.png") in light_img_prompt
+
+    h2_img_prompt = prompts.build_heavy_h2_prompt(
+        term="截图测试",
+        context={"app": "Safari"},
+        sources={"book_hits": [], "learn_repos": []},
+        steering_events=[],
+        profile="profile",
+        staging_dir=sdir,
+    )
+    assert "capture.png" in h2_img_prompt

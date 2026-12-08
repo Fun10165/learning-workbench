@@ -1,6 +1,26 @@
 {
-  "title": "Learning Workbench Hotkeys (Right Command + L / Shift + L / K)",
+  "title": "Learning Workbench Hotkeys (Right Command + J / K / L / Shift + L)",
   "rules": [
+    {
+      "description": "Right Command + J：唤起 macOS 交互框选截图，松手直接进入轻重双线看图解惑 (Esc 取消)",
+      "manipulators": [
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "j",
+            "modifiers": {
+              "mandatory": ["right_command"],
+              "optional": ["caps_lock"]
+            }
+          },
+          "to": [
+            {
+              "shell_command": "{{HOME}}/.local/bin/learn-capture --shot"
+            }
+          ]
+        }
+      ]
+    },
     {
       "description": "Right Command + K：直接弹窗手输概念/问题，启动轻重双线学习（无需选中或剪贴板）",
       "manipulators": [

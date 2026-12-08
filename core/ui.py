@@ -44,6 +44,7 @@ ICON_CHECK = "\uf058"    # 
 ICON_CLOCK = "\uf017"    # 
 ICON_COG = "\uf013"      # 
 ICON_ERR = "\uf06a"      # 
+ICON_IMAGE = "\uf03e"    # 
 ACCENT_BAR = "▎"
 PROMPT_GLYPH = "❯"
 
@@ -283,6 +284,7 @@ def render_header(
     sources: dict[str, Any],
     *,
     clear_screen: bool = False,
+    has_image: bool = False,
 ) -> str:
     parts: list[str] = []
     if clear_screen and is_tty():
@@ -290,6 +292,8 @@ def render_header(
 
     # Top compact pill row
     badges = [pill(f"{ICON_BOLT} 轻线", fg_rgb=SAPPHIRE, bg_rgb=SURFACE0, bold=True)]
+    if has_image:
+        badges.append(pill(f"{ICON_IMAGE} 截图", fg_rgb=SKY, bg_rgb=SURFACE0, bold=True))
     if capture_info.get("is_repeat"):
         dossier_mark = " · 资料✓" if capture_info.get("has_dossier") else ""
         badges.append(

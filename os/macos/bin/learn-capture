@@ -7,6 +7,7 @@
 #   learn-capture              # Grab current selection + frontmost app context -> Kitty popup (Light + Heavy)
 #   learn-capture --from-copy  # Read clipboard populated by Karabiner native Cmd+C (zero Accessibility needed)
 #   learn-capture --ask        # Open Kitty popup immediately and type a concept/question (no selection/clipboard)
+#   learn-capture --shot       # Interactive macOS region screenshot (screencapture -i) -> Kitty popup (Light + Heavy)
 #   learn-capture --silent     # Grab current selection -> Silent background Heavy Track only
 #   learn-capture "词条"        # Explicit term (e.g. from macOS Shortcuts Quick Action)
 set -euo pipefail
@@ -25,6 +26,7 @@ VENV_PY="$CORE_DIR/.venv/bin/python"
 
 SILENT=0
 ASK=0
+SHOT=0
 FROM_COPY=0
 TERM_ARG=""
 
@@ -32,6 +34,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --silent) SILENT=1; shift ;;
     --ask) ASK=1; shift ;;
+    --shot) SHOT=1; shift ;;
     --from-copy) FROM_COPY=1; shift ;;
     *) TERM_ARG="${TERM_ARG:+$TERM_ARG }$1"; shift ;;
   esac
@@ -116,7 +119,19 @@ launch_popup() {
   fi
 }
 
-# 2. Direct ask mode: open popup immediately without waiting for osascript
+# 2. Interactive region screenshot mode (`Right Command + J`): drag region -> popup, Esc cancels silently
+if [[ "$SHOT" -eq 1 ]]; then
+  SHOT_FILE="$CACHE_DIR/shot-$$.png"
+  if ! /usr/sbin/screencapture -i -x "$SHOT_FILE" 2>/dev/null || [[ ! -s "$SHOT_FILE" ]]; then
+    rm -f "$SHOT_FILE" "$CTX_FILE" "${CTX_FILE}.part" 2>/dev/null || true
+    exit 0
+  fi
+  launch_popup "Quick Learn - 截图" \
+    env "PATH=$PATH" "$VENV_PY" "$CORE_DIR/dual_track.py" capture --popup --ctx-file "$CTX_FILE" --image "$SHOT_FILE"
+  exit 0
+fi
+
+# 3. Direct ask mode: open popup immediately without waiting for osascript
 if [[ "$ASK" -eq 1 ]]; then
   launch_popup "Quick Learn - Ask" \
     env "PATH=$PATH" "$VENV_PY" "$CORE_DIR/dual_track.py" capture --popup --ask --ctx-file "$CTX_FILE"

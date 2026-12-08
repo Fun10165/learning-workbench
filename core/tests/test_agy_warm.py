@@ -300,6 +300,14 @@ for raw in sys.stdin:
     }), flush=True)
     print(json.dumps({
         "event": "step_update",
+        "step_update": {"step_type": "tool", "state": "ACTIVE", "tool_name": "read_file"},
+    }), flush=True)
+    print(json.dumps({
+        "event": "step_update",
+        "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "read_file"},
+    }), flush=True)
+    print(json.dumps({
+        "event": "step_update",
         "step_update": {"step_type": "agent_response", "text_delta": "本质：查证完成"},
     }), flush=True)
     print(json.dumps({
@@ -318,7 +326,12 @@ for raw in sys.stdin:
     with agy_runner.LightSession(socket_path=tmp_path / "absent.sock") as sess:
         res = sess.send_turn("test", on_status=statuses.append)
     assert res["response"] == "本质：查证完成"
-    assert statuses == ["联网查证：2026年诺贝尔物理学奖", "整理查证结果…"]
+    assert statuses == [
+        "联网查证：2026年诺贝尔物理学奖",
+        "整理查证结果…",
+        "看图解析中…",
+        "整理看图结果…",
+    ]
 
 
 def test_h1_local_session_fts_filters_light_track_and_formats_prompt(tmp_path: Path) -> None:

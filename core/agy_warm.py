@@ -58,11 +58,19 @@ def find_agy_binary() -> str:
     raise FileNotFoundError("Could not find `agy` CLI in PATH or ~/.local/bin/agy")
 
 
+def default_light_staging_add_dir() -> Path | None:
+    """Return `~/learn/_staging` if present so `read_file` on screenshots is always allowed."""
+    learn_dir = Path(os.environ.get("DUAL_TRACK_LEARN_DIR") or (Path.home() / "learn")).expanduser()
+    staging_root = learn_dir / "_staging"
+    return staging_root if staging_root.is_dir() else None
+
+
 def build_stream_cmd(
     model: str,
     *,
     disable_slash_commands: bool = True,
     agent: str | None = None,
+    add_dirs: list[Path] | None = None,
 ) -> list[str]:
     cmd = [
         find_agy_binary(),
@@ -75,6 +83,9 @@ def build_stream_cmd(
     ]
     if agent:
         cmd.extend(["--agent", agent])
+    for d in add_dirs or []:
+        if d.is_dir():
+            cmd.extend(["--add-dir", str(d)])
     if disable_slash_commands:
         cmd.append("--disable-slash-commands")
     return cmd
@@ -120,7 +131,9 @@ def _default_spawn(model: str, cwd: Path | None) -> subprocess.Popen[str]:
     if effective_cwd is not None:
         if (effective_cwd / ".agents" / "agents" / DEFAULT_LIGHT_AGENT / "agent.md").is_file():
             agent_name = DEFAULT_LIGHT_AGENT
-    cmd = build_stream_cmd(model, agent=agent_name)
+    staging_dir = default_light_staging_add_dir()
+    add_dirs = [staging_dir] if staging_dir is not None else None
+    cmd = build_stream_cmd(model, agent=agent_name, add_dirs=add_dirs)
     return subprocess.Popen(
         cmd,
         cwd=str(effective_cwd) if effective_cwd else None,

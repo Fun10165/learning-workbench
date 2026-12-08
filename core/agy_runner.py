@@ -134,10 +134,13 @@ class LightSession:
         agent_cwd = agy_warm.default_light_agent_cwd()
         effective_cwd = agent_cwd if agent_cwd is not None else self.cwd
         agent_name = agy_warm.DEFAULT_LIGHT_AGENT if agent_cwd is not None else None
+        staging_dir = agy_warm.default_light_staging_add_dir()
+        add_dirs = [staging_dir] if staging_dir is not None else None
         cmd = agy_warm.build_stream_cmd(
             self.model,
             disable_slash_commands=self.disable_slash_commands,
             agent=agent_name,
+            add_dirs=add_dirs,
         )
         self._direct_proc = subprocess.Popen(
             cmd,
@@ -234,6 +237,11 @@ class LightSession:
                             on_status(f"联网查证：{query}" if query else "联网查证中…")
                         elif state == "DONE":
                             on_status("整理查证结果…")
+                    elif tool_name == "read_file":
+                        if state == "ACTIVE":
+                            on_status("看图解析中…")
+                        elif state == "DONE":
+                            on_status("整理看图结果…")
                     elif state == "ACTIVE" and tool_name:
                         on_status(f"查证中 ({tool_name})…")
             elif etype == "result":
