@@ -199,6 +199,7 @@ def test_heavy_enter_prompt_includes_light_log_when_present(tmp_path: Path) -> N
         assert "Use Mode" not in mp
         assert "信息密度要合适" in mp
         assert "开讲前先摸清前置知识范围" in mp
+        assert "可以不只摸一次底" in mp
         assert "熟 / 模糊 / 不了解" in mp
         assert "【候选复习卡】" in mp
         assert "Dual-Track::巩固::对偶空间" in mp
@@ -207,6 +208,7 @@ def test_heavy_enter_prompt_includes_light_log_when_present(tmp_path: Path) -> N
         assert "mindmap" in mp
     _, agile_prompt = dual_track._build_heavy_enter_prompt("对偶空间", sdir, mode="agile", slug="dual-space")
     assert "反例驱动共同建构" in agile_prompt
+    assert "苏格拉底式提问" in agile_prompt
     assert "随时可以切到单次讲解" in agile_prompt
     _, direct_prompt = dual_track._build_heavy_enter_prompt("对偶空间", sdir, mode="understand", slug="dual-space")
     assert "随时可以切到敏捷学习" in direct_prompt
