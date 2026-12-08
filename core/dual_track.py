@@ -1133,6 +1133,58 @@ def _cmd_mn(args: argparse.Namespace) -> int:
                     print(f"  - [{ex['noteid'][:10]}] color={ex['color_index']} {ex['preview']}")
             return 0
 
+        if action == "recent":
+            if args.init_baseline:
+                res = client.init_baseline(study_set=args.study_set)
+                if args.json:
+                    print(json.dumps(res, ensure_ascii=False, indent=2))
+                else:
+                    print(
+                        f"✓ 已建立历史基线：记录 {res['study_sets_indexed']} 个学习集共 "
+                        f"{res['seen_note_count']} 张旧卡 → {res['watermark_path']}"
+                    )
+                    print("  之后跑 `dual_track.py mn recent` 只会显示新划的卡和新写的手写页。")
+                return 0
+
+            res = client.scan_recent(
+                since=args.since,
+                study_set=args.study_set,
+                book_query_or_md5=args.book,
+                color_index=args.color,
+                include_doc_ink=not args.no_doc_ink,
+                page_limit=args.page_limit,
+                card_limit=args.limit,
+                mark_seen=args.mark_seen,
+            )
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                sets_str = ", ".join(str(s["title"]) for s in res["active_study_sets"]) or "无"
+                print(f"最近 {res['since']} 活跃学习集：{sets_str}")
+                if not res["has_baseline"]:
+                    print("  提示：尚未建立旧账基线；执行 `dual_track.py mn recent --init-baseline` 可屏蔽历史旧卡。")
+                print(f"新增卡片：{res['new_cards_total']} 张（显示前 {len(res['new_cards'])} 张）")
+                for c in res["new_cards"]:
+                    print(
+                        f"  - [{c['study_set']}] p.{c['page']} color={c['color_index']} "
+                        f"parts={c['part_kinds']} {c['title'] or c['preview']}"
+                    )
+                    print(f"      → dual_track.py mn pull --note {c['noteid']} --enter understand")
+                for rep in res["doc_ink"]:
+                    hw_pages = rep["handwriting_pages"]
+                    print(
+                        f"文档层 PDF 手写/留白：《{rep['book_title']}》"
+                        f"（扫描 {rep['scanned_pages']}/{rep['candidate_pages']} 页，命中 {len(hw_pages)} 页）"
+                    )
+                    for p in hw_pages[:15]:
+                        print(
+                            f"  - p.{p['page']} hw={len(p['handwriting_ids'])} blanks={p['blank_count']} "
+                            f"→ dual_track.py mn pull --book {p['bookmd5']} --page {p['page']} --enter understand"
+                        )
+                if res["marked_seen"]:
+                    print(f"✓ 已更新已读水位线：{res['watermark_path']}")
+            return 0
+
         if action == "pull":
             pulled = client.pull_to_staging(
                 note_id=args.note,
@@ -1303,6 +1355,26 @@ def main() -> int:
     pmn_pg.add_argument("--save-dir", type=Path, default=None, help="Optional dir to save Pencil/blank PNGs")
     pmn_pg.add_argument("--json", action="store_true")
     pmn_pg.set_defaults(func=_cmd_mn)
+
+    pmn_rec = mn_sub.add_parser(
+        "recent",
+        help="Scan recently modified study sets (--since 7d) + PDF margin handwriting/blanks",
+    )
+    pmn_rec.add_argument("--since", default="7d", help="Relative window (24h, 7d, 2w, all) or YYYY-MM-DD")
+    pmn_rec.add_argument("--study-set", default=None, help="Limit to one study set title or topicid")
+    pmn_rec.add_argument("--book", default=None, help="Explicit book title/md5 for PDF handwriting scan")
+    pmn_rec.add_argument("--color", type=int, default=None, help="Filter cards by 0-based colorIndex (e.g. 7=red)")
+    pmn_rec.add_argument("--no-doc-ink", action="store_true", help="Skip PDF document-level handwriting scan")
+    pmn_rec.add_argument("--page-limit", type=int, default=30, help="Max candidate pages to scan for PDF ink")
+    pmn_rec.add_argument("--limit", type=int, default=20, help="Max new cards to show")
+    pmn_rec.add_argument(
+        "--init-baseline",
+        action="store_true",
+        help="Snapshot all current MarginNote cards as historical baseline so only future additions appear",
+    )
+    pmn_rec.add_argument("--mark-seen", action="store_true", help="Mark scanned cards & pages as seen in watermark")
+    pmn_rec.add_argument("--json", action="store_true")
+    pmn_rec.set_defaults(func=_cmd_mn)
 
     pmn_pull = mn_sub.add_parser("pull", help="Pull selected MN card or book page (+ Pencil PNGs) into _staging/")
     pmn_pull.add_argument("--note", default=None, help="Specific MarginNote card noteid")

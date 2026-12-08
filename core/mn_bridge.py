@@ -12,6 +12,7 @@ Follows `mn-bridge/SKILL.md` rules strictly:
 from __future__ import annotations
 
 import collections
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
@@ -26,6 +27,75 @@ import staging
 
 DEFAULT_CONFIG_DIR = Path.home() / ".config" / "mn-bridge"
 DEFAULT_BASE_URL = "http://127.0.0.1:42340/bridge/v1"
+
+
+def default_watermark_path() -> Path:
+    cache_home = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return cache_home / "learning-workbench" / "mn-watermark.json"
+
+
+def parse_since_cutoff(spec: str, *, now: datetime | None = None) -> datetime:
+    """Parse relative (`24h`, `7d`, `2w`, `all`) or ISO date (`YYYY-MM-DD`) into UTC datetime."""
+    ref = now or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    raw = spec.strip().lower()
+    if raw in {"all", "0", ""}:
+        return datetime(1970, 1, 1, tzinfo=timezone.utc)
+    m = re.fullmatch(r"(\d+)\s*([hdw])", raw)
+    if m:
+        val = int(m.group(1))
+        unit = m.group(2)
+        if unit == "h":
+            return ref - timedelta(hours=val)
+        if unit == "d":
+            return ref - timedelta(days=val)
+        if unit == "w":
+            return ref - timedelta(weeks=val)
+    try:
+        iso = spec.strip().replace("Z", "+00:00")
+        dt = datetime.fromisoformat(iso)
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise ValueError(f"Invalid --since value {spec!r}; use e.g. 24h, 7d, 2w, or YYYY-MM-DD") from exc
+
+
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _load_watermark(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {"initialized": False, "seen_note_ids": [], "seen_doc_pages": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data.setdefault("initialized", True)
+            data.setdefault("seen_note_ids", [])
+            data.setdefault("seen_doc_pages", {})
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"initialized": False, "seen_note_ids": [], "seen_doc_pages": {}}
+
+
+def _save_watermark(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "initialized": True,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "seen_note_ids": sorted(set(str(x) for x in data.get("seen_note_ids") or [])),
+        "seen_doc_pages": data.get("seen_doc_pages") or {},
+    }
+    part = path.with_suffix(".json.part")
+    part.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    part.replace(path)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -368,6 +438,243 @@ class MNClient:
                 for it in page_excerpts[:20]
             ],
             "saved_images": saved_images,
+        }
+
+    # ── Recent Incremental Scan + Document-Level PDF Handwriting Scanner ──────
+
+    def scan_document_handwriting(
+        self,
+        book_query_or_md5: str,
+        *,
+        page_limit: int = 40,
+        seen_doc_pages: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Scan a document's excerpted & doc-only (`colorIndex=-1`) pages for Pencil ink & blanks."""
+        doc = self.resolve_document(book_query_or_md5)
+        md5 = str(doc["bookmd5"])
+        title = str(doc.get("title") or md5[:10])
+        seen_map = seen_doc_pages or {}
+
+        ex_res = self.get_json(f"/documents/{md5}/excerpts?pagination=1&fields=metadata&limit=500")
+        items = [it for it in (ex_res.get("items") or []) if isinstance(it, dict)]
+
+        # Prioritize pages with `colorIndex == -1` (doc-only PDF ink / inserted blank markers)
+        doc_only_pages: set[int] = set()
+        other_pages: set[int] = set()
+        for it in items:
+            pno = it.get("page")
+            if not isinstance(pno, int) or pno <= 0 or pno >= 60000:
+                continue
+            ci = (it.get("metadata") or {}).get("colorIndex")
+            if ci == -1:
+                doc_only_pages.add(pno)
+            else:
+                other_pages.add(pno)
+
+        ordered_pages = sorted(doc_only_pages) + [p for p in sorted(other_pages) if p not in doc_only_pages]
+        scanned_pages = ordered_pages[:page_limit]
+
+        hits: list[dict[str, Any]] = []
+        observed_signatures: dict[str, dict[str, list[str]]] = {}
+        for pno in scanned_pages:
+            pr = self.get_json(f"/documents/{md5}/pages/{pno}/parts")
+            hw_ids = [str(x) for x in (pr.get("documentHandwritingContentIds") or [])]
+            blank_ids = [
+                str(b.get("blankId") or "")
+                for b in (pr.get("blanks") or [])
+                if isinstance(b, dict)
+            ]
+            if not hw_ids and not blank_ids:
+                continue
+            sig_key = f"{md5}:{pno}"
+            sig = {"hw": sorted(hw_ids), "blanks": sorted(blank_ids)}
+            observed_signatures[sig_key] = sig
+            prev = seen_map.get(sig_key)
+            is_new = prev != sig
+            hits.append(
+                {
+                    "bookmd5": md5,
+                    "book_title": title,
+                    "page": pno,
+                    "handwriting_ids": hw_ids,
+                    "blank_ids": blank_ids,
+                    "blank_count": len(blank_ids),
+                    "is_new": is_new,
+                }
+            )
+
+        return {
+            "bookmd5": md5,
+            "book_title": title,
+            "candidate_pages": len(ordered_pages),
+            "scanned_pages": len(scanned_pages),
+            "handwriting_pages": hits,
+            "observed_signatures": observed_signatures,
+        }
+
+    def init_baseline(
+        self,
+        *,
+        watermark_path: Path | None = None,
+        study_set: str | None = None,
+    ) -> dict[str, Any]:
+        """Record all current study-set note IDs as historical baseline so old notes stay quiet."""
+        wm_path = (watermark_path or default_watermark_path()).expanduser()
+        wm = _load_watermark(wm_path)
+        seen_ids: set[str] = set(wm.get("seen_note_ids") or [])
+
+        target_sets = [self.resolve_study_set(study_set)] if study_set else self.list_study_sets()
+        indexed_sets = 0
+        for s in target_sets:
+            tid = str(s.get("topicid") or s.get("id") or "")
+            if not tid:
+                continue
+            tree = self.get_json(f"/study-sets/{tid}/tree?limit=5000")
+            for n in tree.get("nodes") or []:
+                if isinstance(n, dict) and n.get("noteid"):
+                    seen_ids.add(str(n["noteid"]))
+            indexed_sets += 1
+
+        wm["seen_note_ids"] = sorted(seen_ids)
+        _save_watermark(wm_path, wm)
+        return {
+            "watermark_path": str(wm_path),
+            "study_sets_indexed": indexed_sets,
+            "seen_note_count": len(seen_ids),
+        }
+
+    def scan_recent(
+        self,
+        *,
+        since: str = "7d",
+        study_set: str | None = None,
+        book_query_or_md5: str | None = None,
+        color_index: int | None = None,
+        include_doc_ink: bool = True,
+        page_limit: int = 30,
+        card_limit: int = 25,
+        watermark_path: Path | None = None,
+        mark_seen: bool = False,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Find newly added cards since baseline (in recently modified study sets) + PDF Pencil ink."""
+        wm_path = (watermark_path or default_watermark_path()).expanduser()
+        wm = _load_watermark(wm_path)
+        has_baseline = bool(wm.get("initialized"))
+        seen_ids: set[str] = set(wm.get("seen_note_ids") or [])
+        seen_doc_pages: dict[str, Any] = dict(wm.get("seen_doc_pages") or {})
+
+        cutoff = parse_since_cutoff(since, now=now)
+        if study_set:
+            candidate_sets = [self.resolve_study_set(study_set)]
+        else:
+            all_sets = self.list_study_sets()
+            candidate_sets = []
+            for s in all_sets:
+                lm = _parse_iso_utc(s.get("lastModifiedAt"))
+                if lm is not None and lm >= cutoff:
+                    candidate_sets.append(s)
+            candidate_sets.sort(key=lambda x: str(x.get("lastModifiedAt") or ""), reverse=True)
+
+        new_note_refs: list[tuple[str, str, str]] = []  # (noteid, topicid, topicTitle)
+        all_scanned_ids: set[str] = set()
+        for s in candidate_sets:
+            tid = str(s.get("topicid") or s.get("id") or "")
+            ttitle = str(s.get("title") or tid)
+            params = ["fields=metadata", "limit=5000"]
+            if color_index is not None:
+                params.append(f"colorIndex={color_index}")
+            tree = self.get_json(f"/study-sets/{tid}/tree?{'&'.join(params)}")
+            for n in tree.get("nodes") or []:
+                if not isinstance(n, dict) or not n.get("noteid"):
+                    continue
+                nid = str(n["noteid"])
+                all_scanned_ids.add(nid)
+                if not has_baseline or nid not in seen_ids:
+                    new_note_refs.append((nid, tid, ttitle))
+
+        capped_refs = new_note_refs[:card_limit]
+        details = self.batch_get_notes([r[0] for r in capped_refs], ink=False)
+        detail_map = {str(d.get("noteid")): d for d in details}
+        new_cards: list[dict[str, Any]] = []
+        for nid, tid, ttitle in capped_refs:
+            nd = detail_map.get(nid) or {}
+            parts = nd.get("parts") or []
+            part_kinds = dict(collections.Counter(str(p.get("kind") or "unknown") for p in parts))
+            preview = ""
+            for p in parts:
+                cand = str(p.get("ocrText") or p.get("text") or "").strip()
+                if cand:
+                    preview = re.sub(r"\s+", " ", cand)[:120]
+                    break
+            new_cards.append(
+                {
+                    "noteid": nid,
+                    "topicid": tid,
+                    "study_set": ttitle,
+                    "title": str(nd.get("title") or ""),
+                    "page": (nd.get("sourceAnchor") or {}).get("page"),
+                    "color_index": (nd.get("metadata") or {}).get("colorIndex"),
+                    "part_kinds": part_kinds,
+                    "preview": preview,
+                    "deep_link": f"marginnote4app://note/{nid}",
+                }
+            )
+
+        doc_ink_reports: list[dict[str, Any]] = []
+        observed_doc_sigs: dict[str, Any] = {}
+        if include_doc_ink:
+            target_books: list[str] = []
+            if book_query_or_md5:
+                target_books.append(book_query_or_md5)
+            else:
+                try:
+                    ctx = self.get_context()
+                    docs = ctx.get("documents") or []
+                    focused = next(
+                        (d for d in docs if isinstance(d, dict) and d.get("focused") and d.get("bookmd5")),
+                        None,
+                    )
+                    if focused:
+                        target_books.append(str(focused.get("pageBookmd5") or focused["bookmd5"]))
+                except Exception:
+                    pass
+            for bq in target_books[:2]:
+                rep = self.scan_document_handwriting(
+                    bq, page_limit=page_limit, seen_doc_pages=seen_doc_pages
+                )
+                observed_doc_sigs.update(rep.pop("observed_signatures", {}))
+                if has_baseline:
+                    rep["handwriting_pages"] = [
+                        p for p in rep["handwriting_pages"] if p.get("is_new")
+                    ]
+                doc_ink_reports.append(rep)
+
+        if mark_seen:
+            seen_ids.update(all_scanned_ids)
+            seen_doc_pages.update(observed_doc_sigs)
+            wm["seen_note_ids"] = sorted(seen_ids)
+            wm["seen_doc_pages"] = seen_doc_pages
+            _save_watermark(wm_path, wm)
+
+        return {
+            "since": since,
+            "cutoff_utc": cutoff.isoformat(),
+            "has_baseline": has_baseline,
+            "watermark_path": str(wm_path),
+            "active_study_sets": [
+                {
+                    "topicid": s.get("topicid"),
+                    "title": s.get("title"),
+                    "last_modified_at": s.get("lastModifiedAt"),
+                    "note_count": s.get("noteCount"),
+                }
+                for s in candidate_sets
+            ],
+            "new_cards_total": len(new_note_refs),
+            "new_cards": new_cards,
+            "doc_ink": doc_ink_reports,
+            "marked_seen": mark_seen,
         }
 
     # ── Pull Card or Current Context into ~/learn/_staging/ ──────────────────

@@ -319,6 +319,13 @@ def render_header(
         if repos[0].get("path"):
             repo_pill = osc8_link(Path(repos[0]["path"]).as_uri(), repo_pill)
         badges.append(repo_pill)
+    mn_hits = sources.get("mn_hits") or []
+    if mn_hits:
+        top_mn = mn_hits[0]
+        mn_pill = pill(f"{ICON_BOOK} MN·{top_mn['topic_title']}", fg_rgb=YELLOW, bg_rgb=SURFACE0)
+        if top_mn.get("deep_link"):
+            mn_pill = osc8_link(str(top_mn["deep_link"]), mn_pill)
+        badges.append(mn_pill)
 
     parts.append(" ".join(badges))
     parts.append("")

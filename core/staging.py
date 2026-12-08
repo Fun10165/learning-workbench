@@ -407,6 +407,89 @@ def _scan_learn_repos(
 DEFAULT_AGY_SUMMARIES_DB = (
     Path.home() / ".gemini" / "antigravity-cli" / "conversation_summaries.db"
 )
+DEFAULT_MN_CONFIG_DIR = Path.home() / ".config" / "mn-bridge"
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _search_marginnote_notes(
+    term: str,
+    *,
+    mn_base: str | None = None,
+    mn_token: str | None = None,
+    timeout: float = 0.18,
+    limit: int = 2,
+) -> list[dict[str, str]]:
+    """Fast (<180ms hard cap), fail-silent MarginNote `/search?scope=notes` old-note wakeup."""
+    clean = term.strip()
+    if len(clean) < 2:
+        return []
+    if mn_base is None and mn_token is None:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return []
+        token_path = DEFAULT_MN_CONFIG_DIR / "token"
+        if not token_path.is_file():
+            return []
+        try:
+            token = token_path.read_text(encoding="utf-8").strip()
+            base_path = DEFAULT_MN_CONFIG_DIR / "base"
+            base = (
+                base_path.read_text(encoding="utf-8").strip().rstrip("/")
+                if base_path.is_file()
+                else "http://127.0.0.1:42340/bridge/v1"
+            )
+        except OSError:
+            return []
+    else:
+        base = (mn_base or "http://127.0.0.1:42340/bridge/v1").rstrip("/")
+        token = mn_token or ""
+    if not token:
+        return []
+
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+            raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+    url = f"{base}/search?q={urllib.parse.quote(clean)}&scope=notes"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    try:
+        opener = urllib.request.build_opener(_NoRedirect())
+        with opener.open(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return []
+
+    notes = payload.get("notes") if isinstance(payload, dict) else None
+    if not isinstance(notes, list):
+        return []
+    hits: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in notes:
+        if not isinstance(item, dict):
+            continue
+        nid = str(item.get("noteid") or "")
+        if not nid or nid in seen:
+            continue
+        raw_snip = str(item.get("snippet") or item.get("title") or "")
+        clean_snip = re.sub(r"\s+", " ", _HTML_TAG_RE.sub("", raw_snip)).strip()
+        if not clean_snip:
+            continue
+        seen.add(nid)
+        hits.append(
+            {
+                "noteid": nid,
+                "topic_title": str(item.get("topicTitle") or "MarginNote").strip()[:40],
+                "title": str(item.get("title") or "").strip()[:80],
+                "snippet": clean_snip[:160],
+                "deep_link": f"marginnote4app://note/{nid}",
+            }
+        )
+        if len(hits) >= limit:
+            break
+    return hits
 
 
 def _search_local_sessions(
@@ -478,13 +561,16 @@ def run_h1_local_retrieval(
     learn_dir: Path | None = None,
     library_db: Path | None = None,
     summaries_db: Path | None = None,
+    mn_base: str | None = None,
+    mn_token: str | None = None,
 ) -> dict[str, Any]:
-    """Deterministic local retrieval across `~/books_md/library.db`, `~/learn/`, and local sessions."""
+    """Deterministic local retrieval across `~/books_md/library.db`, `~/learn/`, local sessions, and MarginNote."""
     sdir = Path(staging_dir)
     sdir.mkdir(parents=True, exist_ok=True)
     book_hits = _search_local_book_library(term, library_db=library_db, limit=5)
     repo_hits = _scan_learn_repos(term, learn_dir=learn_dir)
     session_hits = _search_local_sessions(term, summaries_db=summaries_db, limit=2)
+    mn_hits = _search_marginnote_notes(term, mn_base=mn_base, mn_token=mn_token, limit=2)
     unparsed_books: list[dict[str, Any]] = []
     try:
         import source_acquire
@@ -501,6 +587,7 @@ def run_h1_local_retrieval(
         "unparsed_local_books": unparsed_books,
         "learn_repos": repo_hits,
         "session_hits": session_hits,
+        "mn_hits": mn_hits,
     }
     (sdir / "sources.json").write_text(
         json.dumps(sources, ensure_ascii=False, indent=2), encoding="utf-8"
