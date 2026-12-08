@@ -132,6 +132,7 @@ def render_launchagents(*, apply: bool, ts: str) -> list[str]:
             tmpl.read_text(encoding="utf-8")
             .replace("{{HOME}}", home_str)
             .replace("{{USER}}", user_str)
+            .replace("{{REPO_ROOT}}", str(ROOT))
         )
         dest = dest_dir / tmpl.name.removesuffix(".tmpl")
         if dest.is_file() and dest.read_text(encoding="utf-8") == rendered:

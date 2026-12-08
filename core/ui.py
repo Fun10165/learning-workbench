@@ -454,7 +454,7 @@ def render_footer(
             f"{keycap('e')}{fg(SUBTEXT0, '讲清')}",
             f"{keycap('t')}{fg(SUBTEXT0, '实操')}",
             f"{keycap('x')}{fg(SUBTEXT0, '自测')}",
-            f"{keycap('v')}{fg(SUBTEXT0, '看v0')}",
+            f"{keycap('v')}{fg(SUBTEXT0, '看资料')}",
             f"{keycap('q')}{fg(SUBTEXT0, '关')}",
         ]
     )
@@ -499,11 +499,71 @@ class Spinner:
             idx += 1
             time.sleep(0.08)
 
-    def __exit__(self, *args: Any) -> None:
-        if not is_tty():
+    def stop(self) -> None:
+        if not is_tty() or self._stop.is_set():
             return
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=0.3)
         sys.stdout.write("\r\033[2K")
         sys.stdout.flush()
+
+    def __exit__(self, *args: Any) -> None:
+        self.stop()
+
+
+class LiveStreamPrinter:
+    """Stop spinner on first token and stream text deltas immediately to the terminal."""
+
+    def __init__(self, label: str = "速解中…") -> None:
+        self._spinner = Spinner(label)
+        self._started = False
+        self._at_line_start = True
+        self._pending_star = False
+        self._ended_with_newline = True
+
+    def __enter__(self) -> LiveStreamPrinter:
+        self._spinner.__enter__()
+        return self
+
+    def write(self, delta: str) -> None:
+        if not delta or not is_tty():
+            return
+        if not self._started:
+            self._spinner.stop()
+            self._started = True
+            sys.stdout.write("\n")
+        # Strip stray markdown `**` across chunk boundaries without buffering lines
+        text = ("*" + delta) if self._pending_star else delta
+        self._pending_star = text.endswith("*") and not text.endswith("**")
+        if self._pending_star:
+            text = text[:-1]
+        text = text.replace("**", "")
+        if not text:
+            return
+        r, g, b = TEXT
+        out_parts: list[str] = []
+        for ch in text:
+            if self._at_line_start and ch != "\n":
+                out_parts.append("  ")
+                self._at_line_start = False
+            out_parts.append(ch)
+            if ch == "\n":
+                self._at_line_start = True
+        sys.stdout.write(f"\033[38;2;{r};{g};{b}m{''.join(out_parts)}\033[0m")
+        sys.stdout.flush()
+        self._ended_with_newline = text.endswith("\n")
+
+    @property
+    def streamed(self) -> bool:
+        return self._started
+
+    def __exit__(self, *args: Any) -> None:
+        self._spinner.stop()
+        if self._started:
+            if self._pending_star:
+                sys.stdout.write("*")
+                self._pending_star = False
+            if not self._ended_with_newline:
+                sys.stdout.write("\n")
+            sys.stdout.flush()

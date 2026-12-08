@@ -11,7 +11,8 @@
 ```text
 learning-workbench/
 ├── core/                         # 跨平台层（Python）
-│   ├── dual_track.py             # 轻线速答 + 重线一手资料预搜集 CLI
+│   ├── dual_track.py             # 轻线速答（真流式 + 多轮长连接）+ 重线一手资料预搜集 CLI
+│   ├── agy_warm.py               # 预热 `agy --input-format stream-json` 常驻池（消除 6 秒冷启动）
 │   ├── staging.py                # SQLite 暂存池、steering 纠偏总线、晋升 git 笔记仓
 │   ├── heavy_worker.py           # 后台只搜集高质量一手资料档案（dossier.md），不瞎写低质量草稿
 │   ├── anki_bridge.py            # 痛点制卡桥接、65 字最小信息 lint、AnkiConnect/Outbox

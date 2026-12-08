@@ -121,7 +121,45 @@ def _touch_learning_session(slug: str, learn_dir: Path | None, reason: str, ttl:
         pass
 
 
+def _load_ctx_file(ctx_file: Path | None, *, max_wait_s: float = 0.08) -> tuple[str, str, str]:
+    """Read async `app\\ttitle\\turl` context written in parallel by learn-capture."""
+    if ctx_file is None:
+        return "", "", ""
+    import time
+
+    deadline = time.monotonic() + max_wait_s
+    raw = ""
+    while True:
+        if ctx_file.is_file():
+            try:
+                raw = ctx_file.read_text(encoding="utf-8", errors="ignore").strip()
+            except OSError:
+                raw = ""
+            if raw:
+                break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
+    try:
+        ctx_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    if not raw:
+        return "", "", ""
+    parts = raw.split("\t")
+    app = parts[0] if len(parts) > 0 else ""
+    title = parts[1] if len(parts) > 1 else ""
+    url = parts[2] if len(parts) > 2 else ""
+    return app, title, url
+
+
 def _cmd_capture(args: argparse.Namespace) -> int:
+    if getattr(args, "ctx_file", None) and not (args.app or args.title or args.url):
+        c_app, c_title, c_url = _load_ctx_file(args.ctx_file)
+        args.app = args.app or c_app
+        args.title = args.title or c_title
+        args.url = args.url or c_url
+
     term = " ".join(args.term).strip()
     if not term and not args.ask and not sys.stdin.isatty():
         term = sys.stdin.read().strip()
@@ -205,107 +243,112 @@ def _cmd_capture(args: argparse.Namespace) -> int:
     def _on_init(cid: str) -> None:
         staging.update_capture_fields(slug, learn_dir=args.learn_dir, light_conv_id=cid)
 
-    with ui.Spinner("Gemini 4 Hydrogen 速解中…"):
-        result = agy_runner.stream_agy_turn(
-            initial_prompt,
-            model=args.light_model,
-            cwd=sdir,
-            on_init=_on_init,
-        )
-    light_conv_id = result.get("conversation_id")
-    response_text = result.get("response", "")
-    if light_conv_id:
-        staging.update_capture_fields(slug, learn_dir=args.learn_dir, light_conv_id=light_conv_id)
-    staging.append_light_log(sdir, "Light (Initial)", response_text)
-    forks = _extract_forks(response_text)
-    subforks: dict[str, str] = {}
-    explored_forks: set[str] = set()
-    print(render_light_response(response_text, parse_forks=True))
-
-    if args.once or not sys.stdin.isatty():
-        return 0
-
-    show_dock = False  # Initial card already shows the full 1/2/3 box; show compact dock after turn 1
-
-    # Interactive feedback & steering loop (single continuous Light conversation)
-    while True:
-        state = staging.read_heavy_status(sdir).get("state", "not_started")
-        print(
-            ui.render_footer(
-                state,
-                forks=forks if show_dock else None,
-                explored=explored_forks,
-                has_subforks=bool(subforks),
+    with agy_runner.LightSession(model=args.light_model, cwd=sdir) as light_session:
+        with ui.LiveStreamPrinter("速解中…") as stream_ui:
+            result = light_session.send_turn(
+                initial_prompt,
+                on_delta=stream_ui.write,
+                on_init=_on_init,
             )
-        )
-        try:
-            raw = input(ui.prompt_str()).strip()
-        except (EOFError, KeyboardInterrupt):
+            did_stream = stream_ui.streamed
+        light_conv_id = result.get("conversation_id")
+        response_text = result.get("response", "")
+        if light_conv_id:
+            staging.update_capture_fields(slug, learn_dir=args.learn_dir, light_conv_id=light_conv_id)
+        staging.append_light_log(sdir, "Light (Initial)", response_text)
+        forks = _extract_forks(response_text)
+        subforks: dict[str, str] = {}
+        explored_forks: set[str] = set()
+        if not did_stream:
+            print(render_light_response(response_text, parse_forks=True))
+
+        if args.once or not sys.stdin.isatty():
             return 0
 
-        if not raw:
-            continue
-        low = raw.lower()
-        if low in {"q", "quit", "exit"}:
-            return 0
-        if low in {"s", "status"}:
-            print(json.dumps(staging.read_heavy_status(sdir), ensure_ascii=False, indent=2))
-            continue
-        if low in {"v", "view"}:
-            dossier = sdir / "dossier.md"
-            legacy_v0 = sdir / "v0-draft.md"
-            target = dossier if dossier.is_file() else (legacy_v0 if legacy_v0.is_file() else None)
-            if target is not None:
-                print("\n" + target.read_text(encoding="utf-8"))
+        show_dock = False  # Initial card already shows the full 1/2/3 options; show compact dock after turn 1
+
+        # Interactive feedback & steering loop (reuses the SAME live warm `agy` process!)
+        while True:
+            state = staging.read_heavy_status(sdir).get("state", "not_started")
+            print(
+                ui.render_footer(
+                    state,
+                    forks=forks if show_dock else None,
+                    explored=explored_forks,
+                    has_subforks=bool(subforks),
+                )
+            )
+            try:
+                raw = input(ui.prompt_str()).strip()
+            except (EOFError, KeyboardInterrupt):
+                return 0
+
+            if not raw:
+                continue
+            low = raw.lower()
+            if low in {"q", "quit", "exit"}:
+                return 0
+            if low in {"s", "status"}:
+                print(json.dumps(staging.read_heavy_status(sdir), ensure_ascii=False, indent=2))
+                continue
+            if low in {"v", "view"}:
+                dossier = sdir / "dossier.md"
+                legacy_v0 = sdir / "v0-draft.md"
+                target = dossier if dossier.is_file() else (legacy_v0 if legacy_v0.is_file() else None)
+                if target is not None:
+                    print("\n" + target.read_text(encoding="utf-8"))
+                else:
+                    print(ui.fg(ui.SUBTEXT0, "后台资料尚在搜集中…"))
+                continue
+            if low in {"p", "promote"}:
+                repo = staging.promote_to_learn_repo(slug, learn_dir=args.learn_dir)
+                print(ui.fg(ui.GREEN, f"{ui.ICON_CHECK} 已建库 → {repo}", bold=True))
+                continue
+            if low in {"e", "e1", "enter"}:
+                light_session.close()
+                _enter_heavy(slug, mode="understand", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
+                return 0
+            if low in {"t", "e2", "task"}:
+                light_session.close()
+                _enter_heavy(slug, mode="task", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
+                return 0
+            if low in {"x", "e3", "probe", "quiz"}:
+                light_session.close()
+                _enter_heavy(slug, mode="probe", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
+                return 0
+
+            # Direct 1/2/3 horizontal branch, a/b vertical light follow-up, or free-form input
+            if raw in forks:
+                explored_forks.add(raw)
+                kind = "fork"
+                steering_text = f"讲一下方向 {raw}：{forks[raw]}"
+            elif low in subforks:
+                kind = "subfork"
+                steering_text = subforks[low]
             else:
-                print(ui.fg(ui.SUBTEXT0, "后台资料尚在搜集中…"))
-            continue
-        if low in {"p", "promote"}:
-            repo = staging.promote_to_learn_repo(slug, learn_dir=args.learn_dir)
-            print(ui.fg(ui.GREEN, f"{ui.ICON_CHECK} 已建库 → {repo}", bold=True))
-            continue
-        if low in {"e", "e1", "enter"}:
-            _enter_heavy(slug, mode="understand", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
-            return 0
-        if low in {"t", "e2", "task"}:
-            _enter_heavy(slug, mode="task", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
-            return 0
-        if low in {"x", "e3", "probe", "quiz"}:
-            _enter_heavy(slug, mode="probe", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
-            return 0
+                kind = "feedback"
+                steering_text = raw
 
-        # Direct 1/2/3 horizontal branch, a/b vertical light follow-up, or free-form input
-        if raw in forks:
-            explored_forks.add(raw)
-            kind = "fork"
-            steering_text = f"讲一下方向 {raw}：{forks[raw]}"
-        elif low in subforks:
-            kind = "subfork"
-            steering_text = subforks[low]
-        else:
-            kind = "feedback"
-            steering_text = raw
+            rev = staging.append_steering(sdir, steering_text, kind=kind)
+            staging.append_light_log(sdir, f"User ({kind} #{rev})", steering_text)
+            print(ui.fg(ui.OVERLAY0, f"↳ 已同步重线 #{rev}"))
 
-        rev = staging.append_steering(sdir, steering_text, kind=kind)
-        staging.append_light_log(sdir, f"User ({kind} #{rev})", steering_text)
-        print(ui.fg(ui.OVERLAY0, f"↳ 已同步重线 #{rev}"))
-
-        heavy_state = staging.read_heavy_status(sdir).get("state", "unknown")
-        followup_prompt = prompts.build_light_followup_prompt(steering_text, heavy_state)
-        with ui.Spinner("思考中…"):
-            followup = agy_runner.stream_agy_turn(
-                followup_prompt,
-                model=args.light_model,
-                conversation_id=light_conv_id,
-                cwd=sdir,
-            )
-        reply = followup.get("response", "")
-        if followup.get("conversation_id"):
-            light_conv_id = followup["conversation_id"]
-        subforks = _extract_subforks(reply)
-        show_dock = True
-        print("\n" + render_light_response(reply, parse_forks=False))
-        staging.append_light_log(sdir, "Light (Follow-up)", reply)
+            heavy_state = staging.read_heavy_status(sdir).get("state", "unknown")
+            followup_prompt = prompts.build_light_followup_prompt(steering_text, heavy_state)
+            with ui.LiveStreamPrinter("思考中…") as followup_ui:
+                followup = light_session.send_turn(
+                    followup_prompt,
+                    on_delta=followup_ui.write,
+                )
+                followup_streamed = followup_ui.streamed
+            reply = followup.get("response", "")
+            if followup.get("conversation_id"):
+                light_conv_id = followup["conversation_id"]
+            subforks = _extract_subforks(reply)
+            show_dock = True
+            if not followup_streamed:
+                print("\n" + render_light_response(reply, parse_forks=False))
+            staging.append_light_log(sdir, "Light (Follow-up)", reply)
 
 
 def _enter_heavy(
@@ -952,6 +995,7 @@ def main() -> int:
     pc.add_argument("--app", default="", help="Frontmost app name")
     pc.add_argument("--title", default="", help="Window/page title")
     pc.add_argument("--url", default="", help="Browser URL if applicable")
+    pc.add_argument("--ctx-file", type=Path, default=None, help="Async TSV file containing app/title/url")
     pc.add_argument("--silent", action="store_true", help="Queue Heavy Track quietly without Light UI")
     pc.add_argument("--ask", action="store_true", help="Prompt interactively for a term/question inside the popup")
     pc.add_argument("--popup", action="store_true", help="Clear screen for clean popup card mode")
