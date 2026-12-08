@@ -198,6 +198,8 @@ def test_heavy_enter_prompt_includes_light_log_when_present(tmp_path: Path) -> N
         assert "本层给你的抽象契约" not in mp
         assert "Use Mode" not in mp
         assert "信息密度要合适" in mp
+        assert "开讲前先摸清前置知识范围" in mp
+        assert "熟 / 模糊 / 不了解" in mp
         assert "【候选复习卡】" in mp
         assert "Dual-Track::巩固::对偶空间" in mp
         assert "validate-cards cards-draft.json --slug dual-space" in mp
