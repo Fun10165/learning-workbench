@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import pytest
+
+import dual_track
+import heavy_worker
+import prompts
+import staging
+
+
+def test_capture_repeat_hit_tracking_and_steering_bus(tmp_path: Path) -> None:
+    learn_dir = tmp_path / "learn"
+    first = staging.record_capture(
+        "Speculative Decoding", app="QQ", title="AI Infra 群", learn_dir=learn_dir
+    )
+    assert first["hit_count"] == 1
+    assert first["is_repeat"] is False
+    sdir = Path(first["staging_dir"])
+
+    rev1 = staging.append_steering(sdir, "别讲论文推导，讲 vLLM 显存调度", kind="feedback")
+    assert rev1 == 1
+
+    second = staging.record_capture(
+        "  Speculative   Decoding ", app="Chrome", title="vLLM docs", learn_dir=learn_dir
+    )
+    assert second["slug"] == first["slug"]
+    assert second["hit_count"] == 2
+    assert second["is_repeat"] is True
+    assert len(second["previous_steering"]) == 1
+
+
+def test_h1_local_retrieval_finds_learn_repos_and_books(tmp_path: Path) -> None:
+    learn_dir = tmp_path / "learn"
+    repo = learn_dir / "c-notes"
+    repo.mkdir(parents=True)
+    (repo / "README.md").write_text(
+        "# C 语言存储管理\n\n## malloc 与空闲链表\nmalloc 返回未初始化内存。\n",
+        encoding="utf-8",
+    )
+
+    cap = staging.record_capture("malloc", learn_dir=learn_dir)
+    sources = staging.run_h1_local_retrieval(
+        "malloc",
+        Path(cap["staging_dir"]),
+        learn_dir=learn_dir,
+        library_db=Path.home() / "books_md" / "library.db",
+    )
+    assert any(r["repo"] == "c-notes" for r in sources["learn_repos"])
+    if (Path.home() / "books_md" / "library.db").is_file():
+        assert any(h["book_id"] == "kr-c" for h in sources["book_hits"])
+
+
+def test_heavy_worker_wakes_on_steering_and_resteers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    learn_dir = tmp_path / "learn"
+    cap = staging.record_capture("vtable", learn_dir=learn_dir)
+    sdir = Path(cap["staging_dir"])
+    staging.run_h1_local_retrieval("vtable", sdir, learn_dir=learn_dir)
+    staging.append_steering(sdir, "重点讲 C++ 多继承下的布局", kind="feedback")
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_headless(prompt: str, **kwargs: Any) -> dict[str, Any]:
+        calls.append({"prompt": prompt, "kwargs": kwargs})
+        dossier = sdir / "dossier.md"
+        if len(calls) == 1:
+            dossier.write_text("# vtable · 一手资料档案\n初始来源\n", encoding="utf-8")
+            # Simulate user adding a second steering event while H2 was running
+            staging.append_steering(sdir, "补上 Rust dyn Trait 对比", kind="feedback")
+            return {"conversation_id": "heavy-123", "status": "SUCCESS", "response": "done 1"}
+        dossier.write_text("# vtable · 一手资料档案\n含 Rust dyn Trait 一手出处\n", encoding="utf-8")
+        return {"conversation_id": "heavy-123", "status": "SUCCESS", "response": "done 2"}
+
+    monkeypatch.setattr(heavy_worker.agy_runner, "run_agy_headless", fake_headless)
+    rc = heavy_worker.run_heavy_worker(
+        sdir, steering_wait=0.0, notify=False, learn_dir=learn_dir
+    )
+    assert rc == 0
+    assert len(calls) == 2
+    assert calls[1]["kwargs"]["conversation_id"] == "heavy-123"
+    assert not (sdir / "v0-draft.md").exists()
+    assert "Rust dyn Trait" in (sdir / "dossier.md").read_text(encoding="utf-8")
+    st = staging.read_heavy_status(sdir)
+    assert st["state"] == "ready"
+    assert st["heavy_conv_id"] == "heavy-123"
+    assert st["steering_rev"] == 2
+
+
+def test_promote_creates_git_repo_with_readme_dossier_and_state(tmp_path: Path) -> None:
+    learn_dir = tmp_path / "learn"
+    cap = staging.record_capture("Sticky Bit", learn_dir=learn_dir)
+    sdir = Path(cap["staging_dir"])
+    (sdir / "dossier.md").write_text("# Sticky Bit · 一手资料档案\n\nPOSIX.1-2024\n", encoding="utf-8")
+
+    repo = staging.promote_to_learn_repo(cap["slug"], learn_dir=learn_dir)
+    assert (repo / ".git").is_dir()
+    assert (repo / "README.md").is_file()
+    assert (repo / "sources-dossier.md").is_file()
+    assert (repo / "state.md").is_file()
+    assert "POSIX.1-2024" in (repo / "sources-dossier.md").read_text(encoding="utf-8")
+
+
+def test_fork_parser_cjk_wrap_and_prompt_builders() -> None:
+    sample = (
+        "本质：Karabiner-Elements 是 macOS 下的内核/驱动级键盘定制工具，通过虚拟 HID 设备拦截并重写底层按键事件流。\n"
+        "动机：原生修饰键互换功能极弱。\n"
+        "坐标：macOS IOKit/DriverKit 层。\n\n"
+        "1. 底层实现与汇编\n"
+        "- `[2] 工程避坑`\n"
+        "3. 对比 malloc\n"
+    )
+    forks = dual_track._extract_forks(sample)
+    assert forks == {
+        "1": "底层实现与汇编",
+        "2": "工程避坑",
+        "3": "对比 malloc",
+    }
+    rendered = dual_track.render_light_response(sample, parse_forks=True)
+    assert "**" not in rendered
+    assert "本质" in rendered
+    # Every wrapped line stays within comfortable CJK reading width
+    import ui
+
+    for line in rendered.splitlines():
+        assert ui.display_width(line) <= 62
+
+    # Follow-up numbered lists must NOT be hijacked into a fork box, while a/b subforks parse cleanly
+    followup_text = (
+        "具体做法：\n1. 先固定证据链\n2. 再比对条款\n\n"
+        "a. 举证责任倒置在哪些情况触发？\n"
+        "b. 协商一致和违法解除的赔偿差在哪？\n"
+    )
+    assert dual_track._extract_subforks(followup_text) == {
+        "a": "举证责任倒置在哪些情况触发？",
+        "b": "协商一致和违法解除的赔偿差在哪？",
+    }
+    followup_rendered = dual_track.render_light_response(followup_text, parse_forks=False)
+    assert "╭─" not in followup_rendered
+    assert "继续浅追" in followup_rendered
+
+    # Docked branch quick-list above prompt marks explored vs pending branches
+    footer = ui.render_footer(
+        "ready",
+        forks={"1": "上层怎么用", "2": "常见坑与取舍", "3": "底层机制"},
+        explored={"1"},
+    )
+    assert "上层怎么用" in footer and "常见坑与取舍" in footer and "底层机制" in footer
+
+    p = prompts.build_light_initial_prompt(
+        "calloc",
+        {"app": "QQ", "title": "群聊"},
+        {"is_repeat": False},
+        {"book_hits": [], "learn_repos": []},
+        "profile",
+    )
+    assert "200 中文字" in p

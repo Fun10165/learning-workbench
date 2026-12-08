@@ -1,0 +1,37 @@
+#!/usr/bin/env zsh
+# Launch clickable-notification handoff popup in Kitty/Ghostty for a staged concept.
+# Window title includes "QuickLearn" for easy identification.
+set -euo pipefail
+
+export LANG="en_US.UTF-8"
+export LC_ALL="en_US.UTF-8"
+CURRENT_USER="${USER:-$(id -un)}"
+export PATH="$HOME/.local/bin:/etc/profiles/per-user/${CURRENT_USER}/bin:$HOME/.nix-profile/bin:/run/current-system/sw/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+SLUG="${1:-}"
+if [[ -z "$SLUG" ]]; then
+  echo "Usage: learn-handoff <slug>" >&2
+  exit 1
+fi
+
+SCRIPT_DIR="${0:A:h}"
+MACOS_DIR="${SCRIPT_DIR:h}"
+REPO_ROOT="${MACOS_DIR:h:h}"
+CORE_DIR="${LEARNING_WORKBENCH_CORE_DIR:-$REPO_ROOT/core}"
+VENV_PY="$CORE_DIR/.venv/bin/python"
+[[ -x "$VENV_PY" ]] || VENV_PY="python3"
+
+CMD=(env "PATH=$PATH" "$VENV_PY" "$CORE_DIR/dual_track.py" handoff "$SLUG" --popup)
+
+if [[ -x "/Applications/kitty.app/Contents/MacOS/kitty" ]]; then
+  open -na "/Applications/kitty.app" --args \
+    --config "$MACOS_DIR/kitty-popup.conf" \
+    --title "QuickLearn - Handoff - $SLUG" \
+    "${CMD[@]}"
+elif [[ -x "/Applications/Ghostty.app/Contents/MacOS/ghostty" ]]; then
+  open -na "/Applications/Ghostty.app" --args \
+    --config-file="$MACOS_DIR/ghostty-popup.conf" \
+    -e "${CMD[@]}"
+else
+  exec "${CMD[@]}"
+fi

@@ -1,0 +1,147 @@
+#!/usr/bin/env zsh
+# macOS zero-friction dual-track concept capture launcher.
+# Usage:
+#   learn-capture              # Grab current selection + frontmost app context -> Kitty popup (Light + Heavy)
+#   learn-capture --from-copy  # Read clipboard populated by Karabiner native Cmd+C (zero Accessibility needed)
+#   learn-capture --ask        # Open Kitty popup immediately and type a concept/question (no selection/clipboard)
+#   learn-capture --silent     # Grab current selection -> Silent background Heavy Track only
+#   learn-capture "词条"        # Explicit term (e.g. from macOS Shortcuts Quick Action)
+set -euo pipefail
+
+export LANG="en_US.UTF-8"
+export LC_ALL="en_US.UTF-8"
+CURRENT_USER="${USER:-$(id -un)}"
+export PATH="$HOME/.local/bin:/etc/profiles/per-user/${CURRENT_USER}/bin:$HOME/.nix-profile/bin:/run/current-system/sw/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+SCRIPT_DIR="${0:A:h}"
+MACOS_DIR="${SCRIPT_DIR:h}"
+REPO_ROOT="${MACOS_DIR:h:h}"
+CORE_DIR="${LEARNING_WORKBENCH_CORE_DIR:-$REPO_ROOT/core}"
+VENV_PY="$CORE_DIR/.venv/bin/python"
+[[ -x "$VENV_PY" ]] || VENV_PY="python3"
+
+SILENT=0
+ASK=0
+FROM_COPY=0
+TERM_ARG=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --silent) SILENT=1; shift ;;
+    --ask) ASK=1; shift ;;
+    --from-copy) FROM_COPY=1; shift ;;
+    *) TERM_ARG="${TERM_ARG:+$TERM_ARG }$1"; shift ;;
+  esac
+done
+
+# Brief debounce (1s) to prevent accidental double-press spawning duplicate popups
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/learning-workbench"
+mkdir -p "$CACHE_DIR"
+DEBOUNCE_FILE="$CACHE_DIR/capture.ts"
+NOW_MS=$(( $(date +%s) * 1000 ))
+if [[ -f "$DEBOUNCE_FILE" ]]; then
+  PREV_MS="$(cat "$DEBOUNCE_FILE" 2>/dev/null || echo 0)"
+  if [[ "$PREV_MS" =~ ^[0-9]+$ ]] && (( NOW_MS - PREV_MS < 1000 )) && [[ -z "$TERM_ARG" ]]; then
+    exit 0
+  fi
+fi
+printf "%s" "$NOW_MS" > "$DEBOUNCE_FILE" 2>/dev/null || true
+
+# 1. Grab frontmost app, window title, and browser URL (best-effort)
+CTX_RAW=$(osascript <<'APPLESCRIPT' 2>/dev/null || true
+tell application "System Events"
+  set frontProc to first application process whose frontmost is true
+  set appName to name of frontProc
+  set winTitle to ""
+  try
+    set winTitle to name of front window of frontProc
+  end try
+end tell
+set pageURL to ""
+if appName is "Google Chrome" then
+  try
+    tell application "Google Chrome" to set pageURL to URL of active tab of front window
+  end try
+else if appName is "Safari" then
+  try
+    tell application "Safari" to set pageURL to URL of current tab of front window
+  end try
+end if
+return appName & tab & winTitle & tab & pageURL
+APPLESCRIPT
+)
+
+APP_NAME="${CTX_RAW%%$'\t'*}"
+REST="${CTX_RAW#*$'\t'}"
+WIN_TITLE="${REST%%$'\t'*}"
+PAGE_URL="${REST#*$'\t'}"
+[[ "$CTX_RAW" != *$'\t'* ]] && WIN_TITLE="" && PAGE_URL=""
+
+launch_popup() {
+  local title="$1"
+  shift
+  if [[ -x "/Applications/kitty.app/Contents/MacOS/kitty" ]]; then
+    open -na "/Applications/kitty.app" --args \
+      --config "$MACOS_DIR/kitty-popup.conf" \
+      --title "$title" \
+      "$@"
+  elif [[ -x "/Applications/Ghostty.app/Contents/MacOS/ghostty" ]]; then
+    open -na "/Applications/Ghostty.app" --args \
+      --config-file="$MACOS_DIR/ghostty-popup.conf" \
+      -e "$@"
+  else
+    exec "$@"
+  fi
+}
+
+# 2. Direct ask mode: open popup immediately without touching selection/clipboard
+if [[ "$ASK" -eq 1 ]]; then
+  launch_popup "Quick Learn - Ask" \
+    env "PATH=$PATH" "$VENV_PY" "$CORE_DIR/dual_track.py" capture --popup --ask \
+    --app "$APP_NAME" --title "$WIN_TITLE" --url "$PAGE_URL"
+  exit 0
+fi
+
+# 3. If no explicit term passed, capture current selection cleanly (restoring prior clipboard)
+if [[ -z "$TERM_ARG" ]]; then
+  if [[ ! -t 0 ]]; then
+    TERM_ARG="$(cat)"
+  fi
+fi
+
+if [[ -z "$TERM_ARG" ]]; then
+  if [[ "$FROM_COPY" -eq 1 ]]; then
+    sleep 0.08
+    TERM_ARG="$(pbpaste 2>/dev/null || true)"
+  else
+    PREV_CLIP="$(pbpaste 2>/dev/null || true)"
+    osascript -e 'tell application "System Events" to keystroke "c" using command down' 2>/dev/null || true
+    sleep 0.12
+    TERM_ARG="$(pbpaste 2>/dev/null || true)"
+    if [[ -n "$PREV_CLIP" && "$PREV_CLIP" != "$TERM_ARG" ]]; then
+      printf "%s" "$PREV_CLIP" | pbcopy 2>/dev/null || true
+    fi
+  fi
+fi
+
+TERM_ARG="$(printf "%s" "$TERM_ARG" | tr '\r\n' '  ' | sed -E 's/^[[:space:]>*#-]+//; s/^[[:space:]`'"'"'"]+|[[:space:]`'"'"'"]+$//g; s/\*\*//g; s/^[[:space:]]+|[[:space:]]+$//g')"
+if [[ -z "$TERM_ARG" ]]; then
+  osascript -e 'display notification "未检测到选中文本" with title "Learning Workbench"' 2>/dev/null || true
+  exit 1
+fi
+
+if [[ "$SILENT" -eq 1 ]]; then
+  "$VENV_PY" "$CORE_DIR/dual_track.py" capture \
+    --silent \
+    --app "$APP_NAME" \
+    --title "$WIN_TITLE" \
+    --url "$PAGE_URL" \
+    "$TERM_ARG" >/dev/null 2>&1 &
+  osascript -e "display notification \"已静默加入重线池：${TERM_ARG//\"/\\\"}\" with title \"Learning Workbench\"" 2>/dev/null || true
+  exit 0
+fi
+
+# 4. Launch compact floating terminal popup
+launch_popup "Quick Learn - $TERM_ARG" \
+  env "PATH=$PATH" "$VENV_PY" "$CORE_DIR/dual_track.py" capture --popup \
+  --app "$APP_NAME" --title "$WIN_TITLE" --url "$PAGE_URL" "$TERM_ARG"

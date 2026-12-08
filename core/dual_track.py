@@ -1,0 +1,1059 @@
+#!/usr/bin/env python3
+"""Dual-Track Speculative Learning CLI (Light Track + Steerable Heavy Track).
+
+Commands:
+    capture <term>   Run H1 local retrieval + spawn Heavy Track + stream Light Track
+    enter <slug>     Preview v0-draft.md & drop into interactive Heavy Track `agy` TUI
+    promote <slug>   Promote `_staging/<slug>` into a git-versioned `~/learn/<slug>-notes`
+    list             List staged/promoted concepts ordered by repeat hit frequency
+    status <slug>    Inspect staging status & steering log for a concept
+    profile          Print path & contents of `~/learn/learner-profile.md`
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+try:
+    import readline  # noqa: F401 — enables proper arrow keys & CJK line editing in input()
+except ImportError:
+    pass
+
+import agy_runner
+import anki_bridge
+import prompts
+import source_acquire
+import staging
+import ui
+
+
+def _extract_forks(response_text: str) -> dict[str, str]:
+    forks: dict[str, str] = {}
+    for line in response_text.splitlines():
+        m = ui._FORK_LINE_RE.match(line)
+        if m:
+            num = m.group(1) or m.group(2)
+            forks[num] = m.group(3).strip()
+    return forks
+
+
+def _extract_subforks(response_text: str) -> dict[str, str]:
+    subforks: dict[str, str] = {}
+    for line in response_text.splitlines():
+        m = ui._SUBFORK_LINE_RE.match(line)
+        if m:
+            key = (m.group(1) or m.group(2)).lower()
+            subforks[key] = m.group(3).strip()
+    return subforks
+
+
+def render_light_response(response_text: str, *, parse_forks: bool = True) -> str:
+    return ui.render_light_card(response_text, parse_forks=parse_forks)
+
+
+def spawn_heavy_background(
+    staging_dir: Path,
+    *,
+    heavy_model: str,
+    steering_wait: float,
+    notify: bool,
+    learn_dir: Path | None,
+) -> subprocess.Popen[Any]:
+    worker = Path(__file__).resolve().parent / "heavy_worker.py"
+    cmd = [
+        sys.executable,
+        str(worker),
+        str(staging_dir),
+        "--model",
+        heavy_model,
+        "--steering-wait",
+        str(steering_wait),
+    ]
+    if notify:
+        cmd.append("--notify")
+    if learn_dir:
+        cmd.extend(["--learn-dir", str(learn_dir)])
+    return subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def _print_header(
+    term: str,
+    capture_info: dict[str, Any],
+    sources: dict[str, Any],
+    *,
+    clear_screen: bool = False,
+) -> None:
+    print(ui.render_header(term, capture_info, sources, clear_screen=clear_screen))
+
+
+def _touch_learning_session(slug: str, learn_dir: Path | None, reason: str, ttl: str = "45m") -> None:
+    """Start/extend on-demand Screenpipe recording lease in the background (0ms UI latency)."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    ctx_bin = Path.home() / ".local" / "bin" / "learn-ctx"
+    if not ctx_bin.is_file():
+        return
+    cmd = [str(ctx_bin), "session", "start", "--slug", slug, "--ttl", ttl, "--reason", reason]
+    if learn_dir is not None:
+        cmd.extend(["--learn-dir", str(learn_dir)])
+    try:
+        subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
+
+
+def _cmd_capture(args: argparse.Namespace) -> int:
+    term = " ".join(args.term).strip()
+    if not term and not args.ask and not sys.stdin.isatty():
+        term = sys.stdin.read().strip()
+    if not term and (args.ask or sys.stdin.isatty()):
+        print(
+            ui.render_ask_prompt(
+                app=args.app, title=args.title, clear_screen=args.popup
+            )
+        )
+        try:
+            term = input(ui.prompt_str()).strip()
+        except (EOFError, KeyboardInterrupt):
+            return 0
+        if not term or term.lower() in {"q", "quit", "exit"}:
+            return 0
+        if args.popup:
+            ui.set_window_title(f"Quick Learn - {term[:40]}")
+    if not term:
+        print("❌ 请提供要捕获的概念文本。", file=sys.stderr)
+        return 1
+
+    profile = staging.ensure_learner_profile(args.learn_dir)
+    capture_info = staging.record_capture(
+        term,
+        app=args.app,
+        title=args.title,
+        url=args.url,
+        learn_dir=args.learn_dir,
+    )
+    slug = capture_info["slug"]
+    sdir = Path(capture_info["staging_dir"])
+
+    # Phase H1: instant deterministic local retrieval (<150ms)
+    sources = staging.run_h1_local_retrieval(
+        term, sdir, learn_dir=args.learn_dir, library_db=args.library
+    )
+
+    if args.silent:
+        if not args.no_heavy:
+            spawn_heavy_background(
+                sdir,
+                heavy_model=args.heavy_model,
+                steering_wait=0.0,
+                notify=True,
+                learn_dir=args.learn_dir,
+            )
+        if args.json:
+            print(
+                json.dumps(
+                    {"mode": "silent", "capture": capture_info, "sources": sources},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print(f"已静默入重线池：{term} → {sdir}")
+        return 0
+
+    # Launch Heavy Track in parallel BEFORE Light Track starts
+    if not args.no_heavy:
+        spawn_heavy_background(
+            sdir,
+            heavy_model=args.heavy_model,
+            steering_wait=args.steering_wait,
+            notify=False,
+            learn_dir=args.learn_dir,
+        )
+    # Start/extend on-demand Screenpipe learning session (audio + accessibility, no pixel screenshots)
+    _touch_learning_session(slug, args.learn_dir, "learn_capture")
+
+    _print_header(term, capture_info, sources, clear_screen=args.popup)
+
+    initial_prompt = prompts.build_light_initial_prompt(
+        term=term,
+        context=capture_info["context"],
+        capture_info=capture_info,
+        sources=sources,
+        profile=profile,
+    )
+
+    def _on_init(cid: str) -> None:
+        staging.update_capture_fields(slug, learn_dir=args.learn_dir, light_conv_id=cid)
+
+    with ui.Spinner("Gemini 4 Hydrogen 速解中…"):
+        result = agy_runner.stream_agy_turn(
+            initial_prompt,
+            model=args.light_model,
+            cwd=sdir,
+            on_init=_on_init,
+        )
+    light_conv_id = result.get("conversation_id")
+    response_text = result.get("response", "")
+    if light_conv_id:
+        staging.update_capture_fields(slug, learn_dir=args.learn_dir, light_conv_id=light_conv_id)
+    staging.append_light_log(sdir, "Light (Initial)", response_text)
+    forks = _extract_forks(response_text)
+    subforks: dict[str, str] = {}
+    explored_forks: set[str] = set()
+    print(render_light_response(response_text, parse_forks=True))
+
+    if args.once or not sys.stdin.isatty():
+        return 0
+
+    show_dock = False  # Initial card already shows the full 1/2/3 box; show compact dock after turn 1
+
+    # Interactive feedback & steering loop (single continuous Light conversation)
+    while True:
+        state = staging.read_heavy_status(sdir).get("state", "not_started")
+        print(
+            ui.render_footer(
+                state,
+                forks=forks if show_dock else None,
+                explored=explored_forks,
+                has_subforks=bool(subforks),
+            )
+        )
+        try:
+            raw = input(ui.prompt_str()).strip()
+        except (EOFError, KeyboardInterrupt):
+            return 0
+
+        if not raw:
+            continue
+        low = raw.lower()
+        if low in {"q", "quit", "exit"}:
+            return 0
+        if low in {"s", "status"}:
+            print(json.dumps(staging.read_heavy_status(sdir), ensure_ascii=False, indent=2))
+            continue
+        if low in {"v", "view"}:
+            dossier = sdir / "dossier.md"
+            legacy_v0 = sdir / "v0-draft.md"
+            target = dossier if dossier.is_file() else (legacy_v0 if legacy_v0.is_file() else None)
+            if target is not None:
+                print("\n" + target.read_text(encoding="utf-8"))
+            else:
+                print(ui.fg(ui.SUBTEXT0, "后台资料尚在搜集中…"))
+            continue
+        if low in {"p", "promote"}:
+            repo = staging.promote_to_learn_repo(slug, learn_dir=args.learn_dir)
+            print(ui.fg(ui.GREEN, f"{ui.ICON_CHECK} 已建库 → {repo}", bold=True))
+            continue
+        if low in {"e", "e1", "enter"}:
+            _enter_heavy(slug, mode="understand", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
+            return 0
+        if low in {"t", "e2", "task"}:
+            _enter_heavy(slug, mode="task", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
+            return 0
+        if low in {"x", "e3", "probe", "quiz"}:
+            _enter_heavy(slug, mode="probe", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
+            return 0
+
+        # Direct 1/2/3 horizontal branch, a/b vertical light follow-up, or free-form input
+        if raw in forks:
+            explored_forks.add(raw)
+            kind = "fork"
+            steering_text = f"讲一下方向 {raw}：{forks[raw]}"
+        elif low in subforks:
+            kind = "subfork"
+            steering_text = subforks[low]
+        else:
+            kind = "feedback"
+            steering_text = raw
+
+        rev = staging.append_steering(sdir, steering_text, kind=kind)
+        staging.append_light_log(sdir, f"User ({kind} #{rev})", steering_text)
+        print(ui.fg(ui.OVERLAY0, f"↳ 已同步重线 #{rev}"))
+
+        heavy_state = staging.read_heavy_status(sdir).get("state", "unknown")
+        followup_prompt = prompts.build_light_followup_prompt(steering_text, heavy_state)
+        with ui.Spinner("思考中…"):
+            followup = agy_runner.stream_agy_turn(
+                followup_prompt,
+                model=args.light_model,
+                conversation_id=light_conv_id,
+                cwd=sdir,
+            )
+        reply = followup.get("response", "")
+        if followup.get("conversation_id"):
+            light_conv_id = followup["conversation_id"]
+        subforks = _extract_subforks(reply)
+        show_dock = True
+        print("\n" + render_light_response(reply, parse_forks=False))
+        staging.append_light_log(sdir, "Light (Follow-up)", reply)
+
+
+def _enter_heavy(
+    slug: str,
+    *,
+    mode: str = "understand",
+    heavy_model: str,
+    learn_dir: Path | None,
+) -> None:
+    paths = staging.get_paths(learn_dir)
+    sdir = paths["staging_root"] / slug
+    if not sdir.is_dir():
+        raise FileNotFoundError(f"Staging dir not found: {sdir}")
+    st = staging.read_heavy_status(sdir)
+    meta = (
+        json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
+        if (sdir / "meta.json").is_file()
+        else {"term": slug}
+    )
+    term = str(meta.get("term") or slug)
+    heavy_conv_id = st.get("heavy_conv_id") or meta.get("heavy_conv_id")
+    _touch_learning_session(slug, learn_dir, f"enter_{mode}")
+
+    skills_dir = Path.home() / ".gemini" / "config" / "skills"
+    layered_skill = skills_dir / "layered-use-learning" / "SKILL.md"
+    socratic_skill = skills_dir / "socratic-tutor" / "SKILL.md"
+
+    dossier_path = sdir / "dossier.md"
+    legacy_v0_path = sdir / "v0-draft.md"
+    refs_path = sdir / "screenpipe-refs.jsonl"
+    extra_ctx = "；若本目录有 screenpipe-refs.jsonl，可运行 `learn-ctx query <slug> --json` 实时拉取完整外部观看/音频记录" if refs_path.is_file() else ""
+    if dossier_path.is_file():
+        files_hint = f"后台已提前备好一手资料档案 `dossier.md`（以及 `sources.json` 和 `steering.jsonl`），请直接读取并复用已核验资料立即进入交流，无需重新慢搜{extra_ctx}。"
+    elif legacy_v0_path.is_file():
+        files_hint = f"先读取本目录的 v0-draft.md、sources.json 和 steering.jsonl（若已读过直接复用）{extra_ctx}。"
+    else:
+        files_hint = f"重线资料尚在搜集中，请先读取本目录的 sources.json 和 steering.jsonl{extra_ctx}。"
+
+    if mode == "task":
+        mode_label = "Use Mode 真实微任务（L2/L3）"
+        prompt = (
+            f"我进入「{term}」的重线【真实任务驱动模式（Use Mode）】。"
+            f"请务必先阅读 `{layered_skill}`，严格遵守「工作抽象层契约」与「Use Mode 真实任务循环」。"
+            f"{files_hint}"
+            "先用 3 行明确本次锁定的「当前工作抽象层」（什么已屏蔽、什么会穿透上来），"
+            "然后直接给出 1 个严格限定在本层的 10-15 分钟真实微任务（不要考题轰炸，不要跨层塞底层实现题）。"
+            "等我完成后再做 2 分钟三态归因（useful / blocks / not_triggered），到停止线即收工。"
+        )
+    elif mode == "probe":
+        mode_label = "熔断版自适应自测"
+        prompt = (
+            f"我进入「{term}」的重线【熔断版自测模式】。"
+            f"请务必先阅读 `{layered_skill}` 和 `{socratic_skill}`，严格遵守「工作抽象层锁定」与「遇阻即停熔断规则」（绝不在答不上来时继续出更难的题！）。"
+            f"{files_hint}"
+            "先用 2 行确认当前工作抽象层与目标水位，然后从本层最基础的 1 道轻题开始，问完停下等我答。"
+        )
+    else:
+        mode_label = "本层无压讲清（L1 了解默认）"
+        prompt = (
+            f"我进入「{term}」的重线【无压讲清模式（L1 了解）】。"
+            f"请务必先阅读 `{layered_skill}`，严格遵守「工作抽象层契约」与「知识持久度三阶标定」（只讲当前工作层，严禁考题轰炸，严禁擅自倾倒被屏蔽的底层细节）。"
+            f"{files_hint}"
+            "请按「① 本层给你的抽象契约 ② 此刻明确屏蔽不用懂的底层黑盒 ③ 会穿透上来或本层反而更重要的点 ④ 1 个本层日常路径例子」帮我讲明白，"
+            "并对关键机制显式标明是 [必然约束]、[维度取舍：A⇄B（附轴两端替代方案）] 还是 [具体实现]；"
+            "最后只问一句：清楚了吗？需要停在这，还是想进一个真实小任务试手？"
+        )
+
+    if dossier_path.is_file() or legacy_v0_path.is_file():
+        print(ui.fg(ui.GREEN, f"\n{ui.ICON_CHECK} 资料已就绪 → {mode_label}", bold=True))
+    else:
+        print(ui.fg(ui.PEACH, f"\n{ui.ICON_COG} 正在交接 → {mode_label}"))
+    agy_runner.exec_interactive_agy(
+        conversation_id=heavy_conv_id,
+        model=heavy_model,
+        cwd=sdir,
+        initial_prompt=prompt,
+    )
+
+
+def _cmd_enter(args: argparse.Namespace) -> int:
+    try:
+        _enter_heavy(
+            args.slug,
+            mode=args.mode,
+            heavy_model=args.heavy_model,
+            learn_dir=args.learn_dir,
+        )
+        return 0
+    except Exception as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        return 1
+
+
+def _cmd_promote(args: argparse.Namespace) -> int:
+    try:
+        repo = staging.promote_to_learn_repo(
+            args.slug, learn_dir=args.learn_dir, repo_name=args.repo_name
+        )
+        if args.json:
+            print(json.dumps({"slug": args.slug, "repo": str(repo)}, ensure_ascii=False))
+        else:
+            print(f"🚀 已晋升为 git 仓库：{repo}")
+        return 0
+    except Exception as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        return 1
+
+
+def _cmd_list(args: argparse.Namespace) -> int:
+    items = staging.list_staging(learn_dir=args.learn_dir, limit=args.limit)
+    if args.json:
+        print(json.dumps(items, ensure_ascii=False, indent=2))
+    elif not items:
+        print("暂存池为空。")
+    else:
+        for it in items:
+            dflag = "资料✓" if it["has_dossier"] else "备料中"
+            rel = f" → {it['related_repo']}" if it.get("related_repo") else ""
+            print(
+                f"- [{it['hit_count']}x] {it['slug']} ({it['term']}) "
+                f"| {it['status']} | {it['heavy_state']} | {dflag}{rel}"
+            )
+    return 0
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    sdir = staging.get_paths(args.learn_dir)["staging_root"] / args.slug
+    if not sdir.is_dir():
+        print(f"❌ 未找到暂存目录：{sdir}", file=sys.stderr)
+        return 1
+    payload = {
+        "meta": json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
+        if (sdir / "meta.json").is_file()
+        else {},
+        "heavy_status": staging.read_heavy_status(sdir),
+        "steering": staging.read_steering(sdir),
+        "has_dossier": (sdir / "dossier.md").is_file() or (sdir / "v0-draft.md").is_file(),
+    }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _stop_slug(sdir: Path) -> bool:
+    st = staging.read_heavy_status(sdir)
+    pid = st.get("pid")
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if st.get("state") in {"ready", "failed", "stopped", "not_started"}:
+        return False
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    staging.write_heavy_status(sdir, "stopped", prev_pid=pid)
+    return True
+
+
+def _cmd_stop(args: argparse.Namespace) -> int:
+    root = staging.get_paths(args.learn_dir)["staging_root"]
+    if args.all:
+        stopped = []
+        if root.is_dir():
+            for child in sorted(root.iterdir()):
+                if child.is_dir() and _stop_slug(child):
+                    stopped.append(child.name)
+        print(f"已停止 {len(stopped)} 个重线任务" + (f": {', '.join(stopped)}" if stopped else "。"))
+        return 0
+    if not args.slug:
+        print("❌ 请指定 <slug> 或 --all。", file=sys.stderr)
+        return 1
+    sdir = root / args.slug
+    if not sdir.is_dir():
+        print(f"❌ 未找到暂存目录：{sdir}", file=sys.stderr)
+        return 1
+    if _stop_slug(sdir):
+        print(f"已停止重线任务：{args.slug}")
+    else:
+        print(f"无运行中的重线任务：{args.slug}")
+    return 0
+
+
+def _cmd_profile(args: argparse.Namespace) -> int:
+    text = staging.ensure_learner_profile(args.learn_dir)
+    path = staging.get_paths(args.learn_dir)["profile"]
+    print(f"# Path: {path}\n")
+    print(text)
+    return 0
+
+
+def _cmd_cards(args: argparse.Namespace) -> int:
+    try:
+        slug, topic_dir = anki_bridge.resolve_topic_source(args.slug, learn_dir=args.learn_dir)
+        ctx = anki_bridge.load_topic_context(topic_dir, slug=slug, learn_dir=args.learn_dir)
+        if args.interactive:
+            draft_path = topic_dir / "cards-draft.json"
+            project_dir = Path(__file__).resolve().parent
+            venv_py = project_dir / ".venv" / "bin" / "python"
+            py_exe = str(venv_py) if venv_py.is_file() else sys.executable
+            validate_cmd = f"{py_exe} {project_dir / 'dual_track.py'} validate-cards {draft_path} --slug {slug}"
+            prompt = anki_bridge.build_agentic_card_prompt(
+                ctx,
+                topic_dir=topic_dir,
+                draft_path=draft_path,
+                validate_cmd=validate_cmd,
+                max_cards=args.max_cards,
+            ) + (
+                f"\n5. 在落盘并通过校验后，把卡片预览给我确认；我点头后再帮我运行 "
+                f"`{py_exe} {project_dir / 'dual_track.py'} cards {slug} --from-json {draft_path} -y` 推入 Anki / 收件箱。"
+            )
+            agy_runner.exec_interactive_agy(
+                conversation_id=None,
+                model=args.heavy_model,
+                cwd=topic_dir,
+                initial_prompt=prompt,
+            )
+            return 0
+        if args.from_json:
+            raw = Path(args.from_json).expanduser().read_text(encoding="utf-8")
+            cards = anki_bridge.parse_and_validate_cards(
+                raw, slug=slug, topic_repo=ctx["topic_repo"], mn_link=ctx["mn_link"]
+            )
+        else:
+            with ui.Spinner(f"Agent 正在读取 {ctx['term']} 笔记并起草校验卡片…"):
+                cards = anki_bridge.draft_cards_with_agy(
+                    topic_dir,
+                    slug=slug,
+                    model=args.heavy_model,
+                    max_cards=args.max_cards,
+                    learn_dir=args.learn_dir,
+                )
+    except Exception as exc:
+        print(f"❌ 制卡失败：{exc}", file=sys.stderr)
+        return 1
+
+    if args.json and args.dry_run:
+        print(json.dumps(cards, ensure_ascii=False, indent=2))
+        return 0
+
+    print(ui.fg(ui.MAUVE, f"\n已起草 {len(cards)} 张痛点卡（保存于 {topic_dir / 'cards-draft.json'}）：\n", bold=True))
+    print(anki_bridge.format_cards_preview(cards))
+
+    if args.dry_run:
+        return 0
+
+    if not args.yes and sys.stdin.isatty():
+        try:
+            ans = input("\n确认写入 Anki / 导出 .apkg？[Y/n] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return 0
+        if ans in {"n", "no"}:
+            print("已取消写入（草案已保留在 cards-draft.json）。")
+            return 0
+
+    deck_name = args.deck or f"Dual-Track::{ctx['term']}"
+    try:
+        if not args.apkg_only and anki_bridge.is_anki_connect_alive(url=args.anki_url):
+            res = anki_bridge.push_cards_via_anki_connect(
+                cards,
+                deck_name=deck_name,
+                sync_template=not args.no_sync_template,
+                template_dir=args.template_dir,
+                url=args.anki_url,
+            )
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    ui.fg(
+                        ui.GREEN,
+                        f"\n✓ 已通过 Anki-Connect 推送至牌组「{deck_name}」：新增 {res['added']} 张，跳过重复 {res['skipped']} 张（模板：{res['model']}）",
+                        bold=True,
+                    )
+                )
+            return 0
+
+        if args.apkg_only:
+            out_path = Path(args.output).expanduser() if args.output else (topic_dir / f"{slug}-cards.apkg")
+            res = anki_bridge.export_cards_apkg(
+                cards,
+                deck_name=deck_name,
+                output_path=out_path,
+                template_dir=args.template_dir,
+            )
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(ui.fg(ui.GREEN, f"\n✓ 已导出离线包 → {res['output']}（共 {res['count']} 张，双击即可导入）", bold=True))
+            return 0
+
+        res = anki_bridge.enqueue_cards_to_outbox(
+            cards,
+            deck_name=deck_name,
+            slug=slug,
+            outbox_dir=args.outbox_dir,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(
+                ui.fg(
+                    ui.GREEN,
+                    f"\n✓ Anki Desktop 未运行，已写入自动收件箱 → {res['output']}\n"
+                    f"  下次打开 Anki Desktop 时 `dual_track_portal` 插件会自动同步最新模板并导入 {res['count']} 张卡到「{deck_name}」（无需手动导入）。",
+                    bold=True,
+                )
+            )
+        return 0
+    except Exception as exc:
+        print(f"❌ 导出/推送失败：{exc}", file=sys.stderr)
+        return 1
+
+
+def _cmd_acquire(args: argparse.Namespace) -> int:
+    try:
+        if args.ingest_pdf:
+            res = source_acquire.ingest_local_pdf_whole(
+                Path(args.ingest_pdf),
+                book_id=args.book_id,
+                title=args.title,
+                library_db=args.library,
+            )
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(ui.fg(ui.GREEN, f"✓ 整本解析并入库完成：{res['book_id']} ({res['title']})", bold=True))
+            return 0
+
+        if args.ingest_url:
+            url = args.ingest_url.strip()
+            check = source_acquire.verify_source_url(url)
+            fmt = args.format or check.get("format", "pdf")
+            final_url = check.get("final_url", url) if check.get("ok") else url
+            title = args.title or args.book_id or Path(final_url).stem or "remote-source"
+            bid = args.book_id or source_acquire.slugify_book_id(title)
+            res = source_acquire.ingest_remote_source(
+                final_url,
+                book_id=bid,
+                title=title,
+                fmt=fmt,
+                library_db=args.library,
+            )
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(ui.fg(ui.GREEN, f"✓ 公开一手源已解析入库：{res['book_id']} ({res['title']})", bold=True))
+            return 0
+
+        topic = " ".join(args.topic).strip()
+        if not topic:
+            print("❌ 请提供要寻源的主题，或使用 --ingest-pdf / --ingest-url。", file=sys.stderr)
+            return 1
+
+        with ui.Spinner(f"L0/L1/L2 三级寻源中：{topic}…"):
+            report = source_acquire.cascade_discover(
+                topic,
+                include_web=not args.local_only,
+                library_db=args.library,
+                model=args.heavy_model,
+            )
+
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 0
+
+        print(ui.fg(ui.LAVENDER, f"\n=== 寻源报告：{topic} ===\n", bold=True))
+        l0 = report["l0_indexed"]
+        print(ui.fg(ui.GREEN, f"[L0 已索引书库] 命中 {len(l0)} 条", bold=True))
+        for h in l0[:5]:
+            print(f"  - {h['book_id']} p.{h['page_no']} | {h.get('title', '')}")
+
+        l1 = report["l1_local_unparsed"]
+        print(ui.fg(ui.PEACH, f"\n[L1 本地未解析 PDF（建议整本入库复用）] 命中 {len(l1)} 本", bold=True))
+        for item in l1[:6]:
+            print(f"  - {item['title']} ({item['size_mb']} MB, {item['source_dir']})")
+            print(f"    入库命令: dual_track.py acquire --ingest-pdf \"{item['path']}\" --book-id {item['suggested_book_id']}")
+
+        l2 = report["l2_open_sources"]
+        if not args.local_only:
+            print(ui.fg(ui.SAPPHIRE, f"\n[L2 官方公开一手源] 发现 {len(l2)} 份", bold=True))
+            for item in l2:
+                mark = "✓可访问" if item.get("verified") else f"⚠ {item.get('verify_error', '未验证')}"
+                print(f"  - [{item['format']}] {item['title']} ({mark})")
+                print(f"    URL: {item['url']}")
+                if item.get("why"):
+                    print(f"    价值: {item['why']}")
+                print(f"    入库命令: dual_track.py acquire --ingest-url \"{item['url']}\" --book-id {item['book_id']} --title \"{item['title']}\"")
+
+            paid = report["l2_paid_recommendations"]
+            if paid:
+                print(ui.fg(ui.SUBTEXT0, "\n[付费经典参考书（可自行导入 MarginNote 后走 L1 整本入库）]"))
+                for p in paid:
+                    print(f"  - 《{p.get('title', '')}》({p.get('author', '')})：{p.get('why', '')}")
+        return 0
+    except Exception as exc:
+        print(f"❌ 寻源/入库失败：{exc}", file=sys.stderr)
+        return 1
+
+
+def _cmd_validate_cards(args: argparse.Namespace) -> int:
+    try:
+        path = Path(args.file).expanduser().resolve()
+        raw = path.read_text(encoding="utf-8")
+        slug = args.slug or path.parent.name
+        topic_repo = args.topic_repo or slug
+        cards = anki_bridge.parse_and_validate_cards(raw, slug=slug, topic_repo=topic_repo)
+        if not args.allow_long:
+            lint_errors = anki_bridge.lint_card_conciseness(cards)
+            if lint_errors:
+                for err in lint_errors:
+                    print(f"❌ {err}", file=sys.stderr)
+                return 1
+        # Normalize in-place when --fix is requested
+        if args.fix:
+            path.write_text(json.dumps(cards, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"✓ 校验通过：{len(cards)} 张卡片符合 9 字段契约与最小信息原则。")
+        return 0
+    except Exception as exc:
+        print(f"❌ 校验失败：{exc}", file=sys.stderr)
+        return 1
+
+
+def _query_live_screenpipe_context(slug: str, learn_dir: Path | None) -> list[dict[str, Any]]:
+    ctx_bin = Path.home() / ".local" / "bin" / "learn-ctx"
+    if not ctx_bin.is_file():
+        return []
+    cmd = [str(ctx_bin), "query", slug, "--json"]
+    if learn_dir is not None:
+        cmd.extend(["--learn-dir", str(learn_dir)])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return []
+        data = json.loads(proc.stdout)
+    except Exception:
+        return []
+    latest = data.get("latest")
+    if not isinstance(latest, dict):
+        return []
+    audio = "\n".join(data.get("audio") or [])
+    a11y = "\n".join(data.get("accessibility") or [])
+    ocr = "\n".join(data.get("ocr") or [])
+    return [
+        {
+            "value": {
+                **latest,
+                "channels": {
+                    "audio": audio,
+                    "accessibility": a11y,
+                    "ocr": ocr,
+                },
+            }
+        }
+    ]
+
+
+def _cmd_handoff(args: argparse.Namespace) -> int:
+    paths = staging.get_paths(args.learn_dir)
+    sdir = paths["staging_root"] / args.slug
+    if not sdir.is_dir():
+        print(f"❌ 未找到暂存主题：{sdir}", file=sys.stderr)
+        return 1
+
+    meta = (
+        json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
+        if (sdir / "meta.json").is_file()
+        else {"term": args.slug, "status": "staging"}
+    )
+    term = str(meta.get("term") or args.slug)
+    recent = _query_live_screenpipe_context(args.slug, args.learn_dir)
+
+    if args.popup:
+        sys.stdout.write("\033[2J\033[H")
+        sys.stdout.flush()
+        ui.set_window_title(f"QuickLearn - Handoff - {term[:36]}")
+
+    print(
+        ui.pill("上下文已同步", fg_rgb=ui.BASE, bg_rgb=ui.GREEN, bold=True)
+        + "  "
+        + ui.fg(ui.TEXT, term, bold=True)
+        + "  "
+        + ui.fg(ui.OVERLAY0, f"({args.slug})")
+    )
+    print(ui.fg(ui.SURFACE1, "─" * 60))
+
+    if recent:
+        latest = recent[-1].get("value") or {}
+        title = str(latest.get("window_name") or latest.get("browser_url") or "(未知页面)")
+        app = str(latest.get("app_name") or "App")
+        dwell = int(latest.get("dwell_seconds") or 0)
+        dur = f"{max(1, round(dwell / 60))} 分钟" if dwell >= 60 else f"{dwell} 秒"
+        url = str(latest.get("browser_url") or "")
+        print(f"  {ui.fg(ui.SAPPHIRE, '刚看资料：', bold=True)}{title}")
+        print(f"  {ui.fg(ui.SUBTEXT0, '来源时长：')}{app} · {dur}")
+        if url:
+            print(f"  {ui.fg(ui.SUBTEXT0, '页面链接：')}{ui.osc8_link(url, url[:58])}")
+        ch = latest.get("channels") if isinstance(latest.get("channels"), dict) else {}
+        ch_badges: list[str] = []
+        if ch.get("audio"):
+            ch_badges.append(f"音频转写 {len(ch['audio'])} 字")
+        if ch.get("accessibility"):
+            ch_badges.append(f"页面正文 {len(ch['accessibility'])} 字")
+        if ch.get("ocr"):
+            ch_badges.append(f"画面 OCR {len(ch['ocr'])} 字")
+        if ch_badges:
+            print(f"  {ui.fg(ui.SUBTEXT0, '同步通道：')}{' · '.join(ch_badges)}")
+        preview = (
+            str(ch.get("audio") or ch.get("accessibility") or ch.get("ocr") or "").splitlines()[:1]
+        )
+        if preview:
+            print(f"  {ui.fg(ui.SUBTEXT0, '内容预览：')}{preview[0][:110]}")
+        elif latest.get("snippets"):
+            print(f"  {ui.fg(ui.SUBTEXT0, '屏幕摘录：')}{str(latest['snippets'][0])[:110]}")
+        if len(recent) > 1:
+            print(ui.fg(ui.OVERLAY0, f"  （累计已同步 {len(recent)} 段外部上下文 → context-timeline.md）"))
+    else:
+        print(ui.fg(ui.SUBTEXT0, "  暂无 Screenpipe 同步记录，可直接选择下方动作。"))
+
+    dossier_file = sdir / "dossier.md"
+    legacy_v0_file = sdir / "v0-draft.md"
+    view_target = dossier_file if dossier_file.is_file() else (legacy_v0_file if legacy_v0_file.is_file() else None)
+    print(ui.fg(ui.SURFACE1, "─" * 60))
+    print(f"  {ui.fg(ui.GREEN, '[a]', bold=True)} 已建立印象，直接归档收工")
+    print(f"  {ui.fg(ui.SAPPHIRE, '[q]', bold=True)} 15 秒衔接与自检（基于刚才看的资料）")
+    print(f"  {ui.fg(ui.MAUVE, '[e]', bold=True)} 有具体卡点，带上下文进入重线")
+    if view_target is not None:
+        print(f"  {ui.fg(ui.SUBTEXT0, '[v]')} 查看后台搜集的一手资料 ({view_target.name})")
+    print(f"  {ui.fg(ui.OVERLAY0, '[x]')} 稍后再说（关闭弹窗）")
+
+    if not sys.stdin.isatty():
+        return 0
+
+    while True:
+        try:
+            choice = input("\n" + ui.prompt_str()).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return 0
+
+        if choice in {"", "x", "quit", "exit"}:
+            return 0
+        if choice in {"a", "archive", "done"}:
+            staging.update_capture_fields(args.slug, learn_dir=args.learn_dir, status="understood")
+            staging.append_steering(sdir, "用户确认已建立基本印象，归档收工。", kind="handoff_archive")
+            print(ui.fg(ui.GREEN, f"\n{ui.ICON_CHECK} 已归档为 understood（已建立印象）：{term}", bold=True))
+            return 0
+        if choice in {"v", "view"} and view_target is not None:
+            print("\n" + view_target.read_text(encoding="utf-8"))
+            continue
+        if choice in {"e", "enter"}:
+            _enter_heavy(
+                args.slug,
+                mode="understand",
+                heavy_model=args.heavy_model,
+                learn_dir=args.learn_dir,
+            )
+            return 0
+        if choice in {"q", "quiz", "check"}:
+            profile = staging.ensure_learner_profile(args.learn_dir)
+            prompt = prompts.build_handoff_quick_check_prompt(
+                term=term,
+                recent_contexts=recent,
+                profile=profile,
+            )
+            with ui.Spinner("正在基于刚才看的资料生成 15 秒衔接…"):
+                res = agy_runner.stream_agy_turn(
+                    prompt,
+                    model=args.light_model,
+                    cwd=sdir,
+                )
+            reply = res.get("response", "")
+            conv_id = res.get("conversation_id")
+            staging.append_light_log(sdir, "Handoff Quick Check", reply)
+            print("\n" + render_light_response(reply, parse_forks=False))
+            print(ui.fg(ui.OVERLAY0, "\n可直接回复你的想法，或输入 [a] 归档 / [e] 进重线 / [x] 关闭"))
+            while True:
+                try:
+                    ans = input(ui.prompt_str()).strip()
+                except (EOFError, KeyboardInterrupt):
+                    return 0
+                ans_l = ans.lower()
+                if ans_l in {"", "x", "quit", "exit"}:
+                    return 0
+                if ans_l in {"a", "archive"}:
+                    staging.update_capture_fields(args.slug, learn_dir=args.learn_dir, status="understood")
+                    staging.append_steering(sdir, "15秒衔接后归档为已建立印象。", kind="handoff_archive")
+                    print(ui.fg(ui.GREEN, f"\n{ui.ICON_CHECK} 已归档：{term}", bold=True))
+                    return 0
+                if ans_l in {"e", "enter"}:
+                    _enter_heavy(
+                        args.slug,
+                        mode="understand",
+                        heavy_model=args.heavy_model,
+                        learn_dir=args.learn_dir,
+                    )
+                    return 0
+                staging.append_steering(sdir, ans, kind="handoff_reply")
+                with ui.Spinner("回应中…"):
+                    fu = agy_runner.stream_agy_turn(
+                        f"用户回复：{ans}\n请用 3 句以内大白话直接对齐对错或点破缺口，不要长篇大论。",
+                        model=args.light_model,
+                        conversation_id=conv_id,
+                        cwd=sdir,
+                    )
+                if fu.get("conversation_id"):
+                    conv_id = fu["conversation_id"]
+                print("\n" + render_light_response(fu.get("response", ""), parse_forks=False))
+                staging.append_light_log(sdir, "Handoff Follow-up", fu.get("response", ""))
+        else:
+            # Treat free-form text as a direct steering note and offer to enter Heavy Track
+            staging.append_steering(sdir, choice, kind="handoff_note")
+            print(ui.fg(ui.OVERLAY0, "↳ 已记录到 steering.jsonl。输入 [q] 衔接 / [e] 进重线 / [a] 归档 / [x] 退出"))
+
+
+def _cmd_sync_template(args: argparse.Namespace) -> int:
+    try:
+        res = anki_bridge.sync_template_to_anki(
+            template_dir=args.template_dir,
+            model_name=args.model_name,
+            url=args.anki_url,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"✓ 已同步 anki-open-template → {res['model']} ({res['template']}, {res['action']})")
+        return 0
+    except Exception as exc:
+        print(f"❌ 模板同步失败：{exc}", file=sys.stderr)
+        return 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Dual-Track Speculative Learning CLI (agy + Gemini)"
+    )
+    parser.add_argument("--learn-dir", type=Path, default=None)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    pc = sub.add_parser("capture", help="Capture a concept and launch Light + Heavy tracks")
+    pc.add_argument("term", nargs="*", help="Concept/term text (or read from stdin)")
+    pc.add_argument("--app", default="", help="Frontmost app name")
+    pc.add_argument("--title", default="", help="Window/page title")
+    pc.add_argument("--url", default="", help="Browser URL if applicable")
+    pc.add_argument("--silent", action="store_true", help="Queue Heavy Track quietly without Light UI")
+    pc.add_argument("--ask", action="store_true", help="Prompt interactively for a term/question inside the popup")
+    pc.add_argument("--popup", action="store_true", help="Clear screen for clean popup card mode")
+    pc.add_argument("--once", action="store_true", help="Print initial Light Track answer and exit")
+    pc.add_argument("--no-heavy", action="store_true", help="Run Light Track only (debug)")
+    pc.add_argument("--light-model", default=agy_runner.DEFAULT_LIGHT_MODEL)
+    pc.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
+    pc.add_argument("--steering-wait", type=float, default=25.0)
+    pc.add_argument("--library", type=Path, default=None, help="Book FTS5 library path")
+    pc.add_argument("--json", action="store_true")
+    pc.set_defaults(func=_cmd_capture)
+
+    pe = sub.add_parser("enter", help="Enter Heavy Track interactive agy TUI for a staged slug")
+    pe.add_argument("slug")
+    pe.add_argument(
+        "--mode",
+        choices=["understand", "task", "probe"],
+        default="understand",
+        help="understand (default L1, no quiz) | task (Use Mode micro-task) | probe (circuit-broken quiz)",
+    )
+    pe.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
+    pe.set_defaults(func=_cmd_enter)
+
+    pp = sub.add_parser("promote", help="Promote staged concept to ~/learn/<slug>-notes git repo")
+    pp.add_argument("slug")
+    pp.add_argument("--repo-name", default=None)
+    pp.add_argument("--json", action="store_true")
+    pp.set_defaults(func=_cmd_promote)
+
+    pl = sub.add_parser("list", help="List staged & promoted concepts")
+    pl.add_argument("--limit", type=int, default=30)
+    pl.add_argument("--json", action="store_true")
+    pl.set_defaults(func=_cmd_list)
+
+    ps = sub.add_parser("status", help="Inspect heavy worker status and steering events")
+    ps.add_argument("slug")
+    ps.set_defaults(func=_cmd_status)
+
+    pst = sub.add_parser("stop", help="Stop running background heavy worker(s) cleanly")
+    pst.add_argument("slug", nargs="?", default=None)
+    pst.add_argument("--all", action="store_true", help="Stop all running heavy workers")
+    pst.set_defaults(func=_cmd_stop)
+
+    ppr = sub.add_parser("profile", help="Show ~/learn/learner-profile.md")
+    ppr.set_defaults(func=_cmd_profile)
+
+    pk = sub.add_parser("cards", help="Draft 2-4 pain-point Anki cards from state.md blocks and push/export")
+    pk.add_argument("slug", help="Staged slug, promoted repo name, or topic directory path")
+    pk.add_argument("--deck", default=None, help="Target Anki deck name (default: Dual-Track::<term>)")
+    pk.add_argument("--max-cards", type=int, default=4)
+    pk.add_argument("--from-json", default=None, help="Load pre-drafted JSON cards instead of calling agy")
+    pk.add_argument("--interactive", "-i", action="store_true", help="Open interactive agy session to co-author cards")
+    pk.add_argument("--dry-run", action="store_true", help="Draft and preview cards without pushing/exporting")
+    pk.add_argument("--yes", "-y", action="store_true", help="Skip interactive confirmation")
+    pk.add_argument("--apkg-only", action="store_true", help="Export portable .apkg instead of Anki-Connect/outbox")
+    pk.add_argument("--output", default=None, help="Custom .apkg output path")
+    pk.add_argument("--outbox-dir", type=Path, default=None, help="Custom Anki outbox directory")
+    pk.add_argument("--no-sync-template", action="store_true", help="Do not update Anki note type HTML/CSS")
+    pk.add_argument("--template-dir", type=Path, default=None)
+    pk.add_argument("--anki-url", default=anki_bridge.DEFAULT_ANKI_CONNECT_URL)
+    pk.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
+    pk.add_argument("--json", action="store_true")
+    pk.set_defaults(func=_cmd_cards)
+
+    pa = sub.add_parser("acquire", help="L0/L1/L2 source discovery & whole-book / open-source MinerU ingestion")
+    pa.add_argument("topic", nargs="*", help="Topic or domain to search for primary sources")
+    pa.add_argument("--local-only", action="store_true", help="Only search L0 library + L1 local PDFs")
+    pa.add_argument("--ingest-pdf", default=None, help="Whole-book parse and index a local PDF into library.db")
+    pa.add_argument("--ingest-url", default=None, help="Parse and index an authoritative remote PDF/HTML URL")
+    pa.add_argument("--book-id", default=None, help="Custom book slug when ingesting")
+    pa.add_argument("--title", default=None, help="Custom book title when ingesting")
+    pa.add_argument("--format", choices=["pdf", "html"], default=None)
+    pa.add_argument("--library", type=Path, default=None)
+    pa.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
+    pa.add_argument("--json", action="store_true")
+    pa.set_defaults(func=_cmd_acquire)
+
+    psync = sub.add_parser("sync-template", help="Sync built anki-open-template HTML/CSS to Anki Desktop")
+    psync.add_argument("--model-name", default=None)
+    psync.add_argument("--template-dir", type=Path, default=None)
+    psync.add_argument("--anki-url", default=anki_bridge.DEFAULT_ANKI_CONNECT_URL)
+    psync.add_argument("--json", action="store_true")
+    psync.set_defaults(func=_cmd_sync_template)
+
+    pval = sub.add_parser("validate-cards", help="Deterministically validate a cards-draft.json file (for agent self-check)")
+    pval.add_argument("file", help="Path to cards-draft.json")
+    pval.add_argument("--slug", default=None)
+    pval.add_argument("--topic-repo", default=None)
+    pval.add_argument("--fix", action="store_true", help="Normalize validated 9-field JSON in-place")
+    pval.add_argument("--allow-long", action="store_true", help="Skip minimum-information length lint")
+    pval.set_defaults(func=_cmd_validate_cards)
+
+    ph = sub.add_parser("handoff", help="Open low-friction handoff card for synced external Screenpipe context")
+    ph.add_argument("slug", help="Staged concept slug (e.g. ebpf)")
+    ph.add_argument("--popup", action="store_true", help="Clear screen for clean Kitty popup mode")
+    ph.add_argument("--light-model", default=agy_runner.DEFAULT_LIGHT_MODEL)
+    ph.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
+    ph.set_defaults(func=_cmd_handoff)
+
+    args = parser.parse_args()
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

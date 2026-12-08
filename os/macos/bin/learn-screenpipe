@@ -1,0 +1,29 @@
+#!/usr/bin/env zsh
+# Run Screenpipe foreground recorder (audio + accessibility only, zero screenshot SCStream overhead)
+# wired to the local Go DeepSeek ASR proxy on 127.0.0.1:8080.
+set -euo pipefail
+
+CURRENT_USER="${USER:-$(id -un)}"
+export PATH="$HOME/.local/bin:/etc/profiles/per-user/${CURRENT_USER}/bin:$HOME/.nix-profile/bin:/run/current-system/sw/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+
+launchctl bootout "gui/$(id -u)/com.screenpipe.agent" 2>/dev/null || true
+
+RECORDER="$HOME/Applications/ScreenpipeRecorder.app/Contents/MacOS/ScreenpipeRecorder"
+[[ -x "$RECORDER" ]] || RECORDER="$HOME/.local/bin/screenpipe"
+
+exec "$RECORDER" record \
+  --disable-screenshots \
+  --app-context memory \
+  --use-system-default-audio=false \
+  --audio-device "System Audio (output)" \
+  --audio-transcription-engine openai-compatible \
+  --filter-music \
+  --prioritize-input-latency \
+  --extraction-thread-priority lowest \
+  --disable-telemetry \
+  --disable-meeting-detector \
+  --recording-detail low_impact \
+  --retention-days 0 \
+  -l chinese \
+  -l english \
+  "$@"

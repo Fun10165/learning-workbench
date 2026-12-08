@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.screenpipe.agent</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>{{HOME}}</string>
+    <key>PATH</key>
+    <string>{{HOME}}/.local/bin:/etc/profiles/per-user/{{USER}}/bin:{{HOME}}/.nix-profile/bin:/run/current-system/sw/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{HOME}}/Applications/ScreenpipeRecorder.app/Contents/MacOS/ScreenpipeRecorder</string>
+    <string>record</string>
+    <string>--disable-screenshots</string>
+    <string>--app-context</string>
+    <string>memory</string>
+    <string>--use-system-default-audio=false</string>
+    <string>--audio-device</string>
+    <string>System Audio (output)</string>
+    <string>--audio-transcription-engine</string>
+    <string>openai-compatible</string>
+    <string>--filter-music</string>
+    <string>--prioritize-input-latency</string>
+    <string>--extraction-thread-priority</string>
+    <string>lowest</string>
+    <string>--disable-telemetry</string>
+    <string>--disable-meeting-detector</string>
+    <string>--recording-detail</string>
+    <string>low_impact</string>
+    <string>--retention-days</string>
+    <string>0</string>
+    <string>-l</string>
+    <string>chinese</string>
+    <string>-l</string>
+    <string>english</string>
+  </array>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>{{HOME}}/Library/Logs/dual-track-learn/screenpipe-launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{HOME}}/Library/Logs/dual-track-learn/screenpipe-launchd.log</string>
+</dict>
+</plist>

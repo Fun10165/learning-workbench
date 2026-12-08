@@ -1,0 +1,79 @@
+{
+  "title": "Learning Workbench Hotkeys (Right Command + L / Shift + L / K)",
+  "rules": [
+    {
+      "description": "Right Command + K：直接弹窗手输概念/问题，启动轻重双线学习（无需选中或剪贴板）",
+      "manipulators": [
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "k",
+            "modifiers": {
+              "mandatory": ["right_command"],
+              "optional": ["caps_lock"]
+            }
+          },
+          "to": [
+            {
+              "shell_command": "{{HOME}}/.local/bin/learn-capture --ask"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "description": "Right Command + Shift + L：划词自动复制并静默加入重线备料池（不弹窗打断）",
+      "manipulators": [
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "l",
+            "modifiers": {
+              "mandatory": ["right_command", "shift"],
+              "optional": ["caps_lock"]
+            }
+          },
+          "to": [
+            {
+              "key_code": "c",
+              "modifiers": ["left_command"],
+              "repeat": false
+            }
+          ],
+          "to_after_key_up": [
+            {
+              "shell_command": "{{HOME}}/.local/bin/learn-capture --from-copy --silent"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "description": "Right Command + L：划词自动复制并启动轻重双线学习弹窗 (Kitty/Ghostty)",
+      "manipulators": [
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "l",
+            "modifiers": {
+              "mandatory": ["right_command"],
+              "optional": ["caps_lock"]
+            }
+          },
+          "to": [
+            {
+              "key_code": "c",
+              "modifiers": ["left_command"],
+              "repeat": false
+            }
+          ],
+          "to_after_key_up": [
+            {
+              "shell_command": "{{HOME}}/.local/bin/learn-capture --from-copy"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

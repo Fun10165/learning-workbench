@@ -1,0 +1,13 @@
+[project]
+name = "dual-track-learn"
+version = "0.1.0"
+description = "Dual-track speculative learning engine (Light Track + Steerable Heavy Track) powered by agy + Gemini"
+requires-python = ">=3.11"
+dependencies = [
+    "genanki>=0.13.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]

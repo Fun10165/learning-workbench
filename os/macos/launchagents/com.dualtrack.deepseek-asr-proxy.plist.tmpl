@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.dualtrack.deepseek-asr-proxy</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{{HOME}}/.local/bin:/etc/profiles/per-user/{{USER}}/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{HOME}}/.local/bin/learn-ctx</string>
+    <string>asr-proxy</string>
+    <string>--listen</string>
+    <string>127.0.0.1:8080</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>{{HOME}}/Library/Logs/dual-track-learn/asr-proxy.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{HOME}}/Library/Logs/dual-track-learn/asr-proxy.log</string>
+</dict>
+</plist>
