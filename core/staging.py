@@ -661,10 +661,193 @@ def promote_to_learn_repo(
         subprocess.run(["git", "init", "-q"], cwd=repo_dir, check=True)
         subprocess.run(["git", "add", "README.md", "state.md"], cwd=repo_dir, check=True)
         subprocess.run(
-            ["git", "commit", "-q", "-m", f"v0: promote {term} from dual-track staging"],
+            ["git", "commit", "-q", "-m", f"init: promote {term} from dual-track staging"],
             cwd=repo_dir,
             check=True,
         )
 
     update_capture_fields(slug, learn_dir=learn_dir, status="promoted", related_repo=target_name)
     return repo_dir
+
+
+_RESUME_SECTION_LIMITS = (
+    ("热启动骨架", 24),
+    ("缺口清单", 28),
+    ("动机", 12),
+    ("知识范围", 8),
+)
+
+
+def _extract_readme_skeleton(text: str, *, max_lines: int = 80, max_chars: int = 3800) -> str:
+    """Deterministically extract headings + compact Motivation/Gaps skeleton for fast cold-start resume."""
+    if not text.strip():
+        return ""
+    lines = text.splitlines()
+    out: list[str] = []
+    section_quota = 0
+    section_used = 0
+    for ln in lines:
+        stripped = ln.strip()
+        if stripped.startswith("#"):
+            out.append(stripped)
+            section_quota = 0
+            section_used = 0
+            for key, limit in _RESUME_SECTION_LIMITS:
+                if key in stripped:
+                    section_quota = limit
+                    break
+            continue
+        if section_quota > 0 and section_used < section_quota:
+            if stripped:
+                out.append(ln.rstrip())
+                section_used += 1
+        if len(out) >= max_lines:
+            break
+    joined = "\n".join(out).strip()
+    if len(joined) > max_chars:
+        joined = joined[:max_chars].rstrip() + "\n…（已截断，完整正文见 README.md）"
+    return joined
+
+
+def build_resume_context(
+    topic_dir: Path, *, slug: str | None = None, learn_dir: Path | None = None
+) -> dict[str, Any]:
+    """Deterministically build a cold-start hot-recovery snapshot for any topic repo or staging dir."""
+    resolved = topic_dir.expanduser().resolve()
+    paths = get_paths(learn_dir)
+    base = paths["learn_dir"]
+    try:
+        rel_repo = str(resolved.relative_to(base))
+    except ValueError:
+        rel_repo = resolved.name
+
+    meta: dict[str, Any] = {}
+    if (resolved / "meta.json").is_file():
+        try:
+            meta = json.loads((resolved / "meta.json").read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            meta = {}
+
+    readme_file = resolved / "README.md"
+    dossier_file = resolved / "dossier.md"
+    if not dossier_file.is_file():
+        dossier_file = resolved / "sources-dossier.md"
+    state_file = resolved / "state.md"
+    cards_file = resolved / "cards-draft.json"
+
+    readme_text = readme_file.read_text(encoding="utf-8", errors="ignore") if readme_file.is_file() else ""
+    first_heading = ""
+    for ln in readme_text.splitlines():
+        if ln.strip().startswith("# "):
+            first_heading = ln.strip()[2:].strip()
+            break
+    term = str(meta.get("term") or first_heading or slug or resolved.name)
+
+    state_md = state_file.read_text(encoding="utf-8", errors="ignore").strip() if state_file.is_file() else ""
+    skeleton_source = readme_text or (
+        dossier_file.read_text(encoding="utf-8", errors="ignore") if dossier_file.is_file() else ""
+    )
+    readme_skeleton = _extract_readme_skeleton(skeleton_source)
+
+    git_log: list[str] = []
+    last_commit_ts: float | None = None
+    if (resolved / ".git").exists():
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(resolved), "log", "--oneline", "-n", "10"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0:
+                git_log = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+            ts_proc = subprocess.run(
+                ["git", "-C", str(resolved), "log", "-1", "--format=%ct"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if ts_proc.returncode == 0 and ts_proc.stdout.strip().isdigit():
+                last_commit_ts = float(ts_proc.stdout.strip())
+        except Exception:
+            pass
+
+    ref_ts = last_commit_ts
+    if ref_ts is None:
+        mtimes = [p.stat().st_mtime for p in (state_file, readme_file, dossier_file) if p.is_file()]
+        if mtimes:
+            ref_ts = max(mtimes)
+    days_idle = (
+        max(0, int((datetime.now(timezone.utc).timestamp() - ref_ts) // 86400))
+        if ref_ts is not None
+        else 0
+    )
+
+    cards_total = 0
+    cards_p0 = 0
+    cards_p1 = 0
+    if cards_file.is_file():
+        try:
+            raw_cards = json.loads(cards_file.read_text(encoding="utf-8"))
+            if isinstance(raw_cards, list):
+                cards_total = len(raw_cards)
+                for c in raw_cards:
+                    if not isinstance(c, dict):
+                        continue
+                    extra = c.get("extra")
+                    if isinstance(extra, str):
+                        try:
+                            extra = json.loads(extra)
+                        except json.JSONDecodeError:
+                            extra = {}
+                    prio = str(c.get("priority") or (extra.get("priority") if isinstance(extra, dict) else "") or "").lower()
+                    tags = c.get("tags") or []
+                    if prio == "p1" or (isinstance(tags, list) and "priority::p1" in tags):
+                        cards_p1 += 1
+                    else:
+                        cards_p0 += 1
+        except Exception:
+            pass
+
+    return {
+        "slug": slug or resolved.name,
+        "term": term,
+        "topic_dir": str(resolved),
+        "topic_repo": rel_repo,
+        "days_idle": days_idle,
+        "git_log": git_log,
+        "state_md": state_md,
+        "readme_skeleton": readme_skeleton,
+        "has_readme": readme_file.is_file(),
+        "has_dossier": dossier_file.is_file(),
+        "cards": {"total": cards_total, "p0": cards_p0, "p1": cards_p1},
+    }
+
+
+def format_resume_snapshot(ctx: dict[str, Any]) -> str:
+    """Render a compact, readable cold-start snapshot for terminal preview or Heavy Track handoff."""
+    lines = [
+        f"# 热启动快照：{ctx['term']}（{ctx['topic_repo']}，距上次活动约 {ctx['days_idle']} 天）",
+        "",
+    ]
+    if ctx.get("git_log"):
+        lines.append("## 最近版本演进（git log）")
+        for entry in ctx["git_log"][:8]:
+            lines.append(f"- {entry}")
+        lines.append("")
+    if ctx.get("state_md"):
+        lines.append("## 上次状态（state.md）")
+        lines.append(ctx["state_md"])
+        lines.append("")
+    if ctx.get("readme_skeleton"):
+        lines.append("## 笔记骨架（标题 / 动机 / 缺口清单）")
+        lines.append(ctx["readme_skeleton"])
+        lines.append("")
+    cards = ctx.get("cards") or {}
+    if cards.get("total"):
+        lines.append(
+            f"## 已有制卡记录\n- 共 {cards['total']} 张（P0 主牌组 {cards.get('p0', 0)} 张 / P1 巩固 {cards.get('p1', 0)} 张）"
+        )
+    return "\n".join(lines).strip()

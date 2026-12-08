@@ -387,6 +387,27 @@ def _cmd_capture(args: argparse.Namespace) -> int:
             staging.append_light_log(sdir, "Light (Follow-up)", reply)
 
 
+def _build_card_protocol(
+    term: str,
+    resolved_slug: str,
+    *,
+    py_exe: str,
+    dual_track_py: Path,
+    rigorous_skill: Path,
+) -> str:
+    return (
+        "\n\n【后台静默追踪与自然断点主动提议制卡（workbench 编排层，无需等我提醒）】\n"
+        "- 对话过程中静默记录两档候选记忆点（不要在讲一半时打断）：\n"
+        f"  1) P0 硬卡点（`blocks` → 主牌组 `Dual-Track::{term}`）：答错、直觉偏差、前提记混或明确遗忘的点 → 极简原子 `qa`/单空 `fill`；\n"
+        f"  2) P1 半生不熟（`fuzzy` → 低负荷巩固牌组 `Dual-Track::巩固::{term}`）：摸底标「模糊」或反复追问的一组点 → 把 2–4 个有内在逻辑关系的点串成 1 张 `mindmap` 树内 `{{{{c1::...}}}}` 挖空卡或因果链多空 `fill` 卡。\n"
+        "- 主动提议时机（满足任一条就在回复末尾附 3–5 行 `【候选复习卡】`，否则保持安静）：① 刚完成一版迭代（如 `v0→v1`）或自测补丁讲完；② 我说「懂了 / 清楚了 / 先到这 / 差不多了」或更新 `state.md` 收尾前；③ 深入追问满 3 轮或定位出明确真实盲区且本轮还没提议过。\n"
+        "- 提议格式：每条 1 行标清 `[P0·原子]` 或 `[P1·串联]`，末尾附一句「回复『制』全做、『只要P0』只做硬卡点、回编号挑选，或继续追问忽略。」\n"
+        f"- 我点头后同会话直出：先读 `{rigorous_skill}` 保持正面极简（P0 题干 ≤ 65 字；P1 导图卡 `type:\"mindmap\", answer:\"\"` 且节点含 `{{{{c1::...}}}}`，`extra` 标 `\"priority\":\"p1\",\"tier\":\"fuzzy\",\"role\":\"consolidation\"`），写入当前目录 `cards-draft.json`，依次运行 "
+        f"`{py_exe} {dual_track_py} validate-cards cards-draft.json --slug {resolved_slug}`（直到退出码 0）和 "
+        f"`{py_exe} {dual_track_py} cards {resolved_slug} --from-json cards-draft.json -y` 分流推入 Anki 或收件箱。"
+    )
+
+
 def _build_heavy_enter_prompt(
     term: str,
     sdir: Path,
@@ -406,6 +427,7 @@ def _build_heavy_enter_prompt(
     venv_py = project_dir / ".venv" / "bin" / "python"
     py_exe = str(venv_py) if venv_py.is_file() else "python3"
     dual_track_py = project_dir / "dual_track.py"
+    promote_cmd = f"{py_exe} {dual_track_py} promote {resolved_slug}"
 
     dossier_path = sdir / "dossier.md"
     legacy_v0_path = sdir / "v0-draft.md"
@@ -438,7 +460,7 @@ def _build_heavy_enter_prompt(
     if dossier_path.is_file():
         files_hint = (
             "后台已提前备好一手资料档案 `dossier.md`（以及 `sources.json` 和 `steering.jsonl`），"
-            f"请直接读取并复用已核验资料立即进入交流，无需重新慢搜。{image_hint}{mn_hint}{light_log_hint}{extra_ctx}"
+            f"请直接读取并复用已核验资料，无需重新慢搜。{image_hint}{mn_hint}{light_log_hint}{extra_ctx}"
         )
     elif legacy_v0_path.is_file():
         files_hint = (
@@ -451,90 +473,91 @@ def _build_heavy_enter_prompt(
             f"{image_hint}{mn_hint}{light_log_hint}{extra_ctx}"
         )
 
-    style_guard = (
-        "表达要求：全程说正常、平等、流畅的汉语，直接按机制本身讲清楚；"
-        "信息密度要合适——一次回复只推进 1–2 个核心主线，单次引入的陌生概念尽量少（全新概念一般不超过 3 个，其余尽量从已有知识自然引出），"
-        "不要一口气倾倒长篇大论或把全套细节一次堆完，没展开的分支留给后续追问或迭代；"
-        "禁止使用「不是……而是……」「要……而不是……」这类对比否定句式，禁止比喻式术语（如把概念硬比成候车室/钞票碎片/单向锁）、生造词、拟人动词和说教口气；"
-        "禁止硬套固定分栏公文模板或方括号标签（如 `[必然约束]`/`[维度取舍]`/`[具体实现]`），"
-        "把「被问题逼出的必要设计」和「人为选择的假设及替代路线」按 `guided-concept-learning` 的「假设与取舍契约」用自然文字分开写清即可；"
-        "每个新术语、符号和缩写都在首次出现处先交代定义再使用。"
+    workbench_guard = (
+        f"讲解规程、前置多次摸底（可配合 `{socratic_skill}` 轻探针）、设计空间坐标、信息密度、`v0` 防公理切片作弊与 `v1+` 苏格拉底共同建构，一律以 `{guided_skill}` 为唯一真源执行；"
+        "另外禁用「不是……而是……」「要……而不是……」对比否定句式，禁用固定分栏公文模板和方括号标签。"
     )
-
-    prereq_src = "刚才的轻线记录或 `steering.jsonl`" if light_log_path.is_file() else "`steering.jsonl`"
-    prereq_calibration = (
-        "\n\n【开讲前先摸清前置知识范围（可多次摸底，严禁靠猜直接开讲）】\n"
-        f"- 除非我在{prereq_src}里已经明确交代过对各前置概念的掌握程度，否则**进入重线的第一轮严禁直接输出长篇正文或完整 v0**。\n"
-        "- 第一轮只发一条 ≤ 8 行的极简摸底，列出接下来直接依赖的 **3–5 个核心前置概念**，让我用一句话随手标出各自是「**熟 / 模糊 / 不了解**」（若目标层次还不清，顺带附 1 句确认即可）。\n"
-        f"- **可以不只摸一次底**：后续切入新分支、碰到新前置依赖，或某概念被我标成「模糊」需要判清真实缺口时，可以再次轻摸底，也可以调用 `{socratic_skill}` 的轻量探针与熔断机制做几轮定位，让后续讲解精准踩在我的真实起点上。\n"
-        "- 收到回复后严格按三档分流处理：\n"
-        "  - **熟**：直接当已知前提使用，零重复铺垫；\n"
-        "  - **模糊**：用 2–3 句精确唤醒定义和记号，并静默记入 P1 串联巩固候选；\n"
-        "  - **不了解**：绝不假定已知，按依赖顺序先给定义与小例子，同时计入单次陌生概念配额（超过负荷就拆两轮，绝不一次硬塞）。"
+    prereq_src = "轻线记录或 `steering.jsonl`" if light_log_path.is_file() else "`steering.jsonl`"
+    turn1_gate = (
+        f"除非我在{prereq_src}里已经明确交代过对各前置概念的掌握度，第一轮先按 `{guided_skill}` 发一条 ≤ 8 行的前置摸底（列 3–5 个直接前置概念速标「熟 / 模糊 / 不了解」，若层次不清顺带确认），不要在首轮直接倾倒长篇正文或完整 `v0`。"
     )
-
-    card_protocol = (
-        "\n\n【后台静默追踪与自然断点主动提议制卡（全程遵守，无需等我提醒）】\n"
-        "- 对话过程中静默记录两档候选记忆点（不要在讲一半时打断）：\n"
-        "  1) **P0 硬卡点（`blocks` → 主牌组 `Dual-Track::"
-        f"{term}`）**：我答错、直觉偏差、关键前提记混或明确卡壳的点 → 1 卡 1 判断的极简原子 `qa`/单空 `fill`；\n"
-        "  2) **P1 半生不熟（`fuzzy` → 低负荷巩固牌组 `Dual-Track::巩固::"
-        f"{term}`）**：我听懂了但反复追问、容易混淆或需要巩固的一组点 → **把 2–4 个有内在逻辑关系的点串成 1 张串联卡**"
-        "（用 `mindmap` 树内 `{{c1::...}}` 挖空，或用多空 `fill` 串成 1 条因果链，减少复习负担）。\n"
-        "- **主动提议时机**（满足任一条就在当轮回复末尾附 3–5 行 `【候选复习卡】`，否则保持安静）：\n"
-        "  ① 刚完成一版模型迭代（如 v0→v1）或自测熔断补丁讲完；\n"
-        "  ② 我说「懂了 / 清楚了 / 先到这 / 差不多了」或准备更新 `state.md` 收尾前；\n"
-        "  ③ 深入追问满 3 轮或刚定位出明确的真实盲区，且本轮会话还没提议过制卡。\n"
-        "- **提议格式**：每条 1 行标清 `[P0·原子]` 或 `[P1·串联]`（写清串起哪几个点），末尾只附一句："
-        "「回复『制』全做、『只要P0』只做硬卡点、回编号挑选，或直接继续追问忽略。」\n"
-        f"- **我点头后同会话直出**：先读 `{rigorous_skill}` 保持正面极简（P0 题干 ≤ 65 字；P1 导图卡 `type:\"mindmap\", answer:\"\"` 且节点内含 `{{{{c1::...}}}}`，`extra` 标 `\"priority\":\"p1\",\"tier\":\"fuzzy\",\"role\":\"consolidation\"`），"
-        "把 JSON 数组写入当前工作目录 `cards-draft.json`，运行 "
-        f"`{py_exe} {dual_track_py} validate-cards cards-draft.json --slug {resolved_slug}` 自检直到退出码 0，再运行 "
-        f"`{py_exe} {dual_track_py} cards {resolved_slug} --from-json cards-draft.json -y` 自动按 P0/P1 分流推入 Anki 或收件箱。"
+    promote_hint = (
+        f"若需要建敏捷学习 git 仓库，先执行 `{promote_cmd}` 在 `~/learn/{resolved_slug}-notes` 落仓，再在那里写 `README.md` 并按 `v0: <动机> → <机制>` 提交，严禁在 `_staging/` 目录里嵌套建 `notes/` 子仓库。"
+    )
+    card_protocol = _build_card_protocol(
+        term,
+        resolved_slug,
+        py_exe=py_exe,
+        dual_track_py=dual_track_py,
+        rigorous_skill=rigorous_skill,
     )
 
     normalized_mode = "agile" if mode == "task" else mode
     if normalized_mode == "agile":
         mode_label = "敏捷迭代 v0→vN（反例共同建构）"
         prompt = (
-            f"我进入「{term}」的重线【敏捷学习模式（v0 → vN 反例共同建构）】。"
-            f"请务必先阅读 `{guided_skill}`，按其中的「模式二：敏捷学习」、总契约、术语定义契约、假设与取舍契约与写作纪律来推进。"
-            f"{files_hint}"
-            f"{style_guard}"
-            f"{prereq_calibration}"
-            "\n\n摸清前置知识范围与层次后，按真实例子驱动的逐步建构推进：\n"
-            "- **v0 这一轮（零未动机概念、先不出题）**：给出几十行最原始、故意粗糙的 `v0`（只含当前已知前提和问题本身自然逼出的概念 + 1 个真实日常例子 + 末尾标出能戳破 `v0` 的内在矛盾）。"
-            "**严禁从成品规范或教科书公理清单里扣掉一两条来冒充 `v0`**；如果目标概念真正的动机原型是我在摸底里标为「不了解」的更简单结构，就从那个更简单原型起 `v0`，绝不绕开它硬塞没有动机的成品术语。"
-            "交出 `v0` 这一轮只问我起点有没有含糊、想先攻哪个缺口，不在 `v0` 同轮塞考题。\n"
-            "- **等我确认 `v0` 并选好缺口后，从 `v1+` 起进入反例共同建构**：先不剧透新模型，只抛 5–10 行具体代码或场景和 2 个直击旧模型破裂点的问题（附轻量提示，允许我用大白话或伪代码想）；"
-            "如果我自己搭出来的修法或理论解不了全部情形，或与正确/业界通用的方法有本质差异，禁止谄媚硬夸，也禁止直接剧透答案——先用苏格拉底式提问（每次抛 1 个具体反例或追问，可配合 `socratic-tutor` 节奏）一步步把问题逼出来，推动我继续修补思考直到没有大的漏洞（我喊停或要提示时再给补丁），最后再对照正式路线落盘完整新版。\n"
-            "另外「单次讲解」和「敏捷学习」两种模式共存，过程中如果我觉得某块太简单想跳过迭代，随时可以切到单次讲解直接讲透。"
+            f"我进入「{term}」的重线【敏捷学习模式（`guided-concept-learning` 模式二）】。"
+            f"请务必先阅读 `{guided_skill}`。{files_hint}{workbench_guard}{turn1_gate}{promote_hint}"
+            "两种模式共存：过程中若我觉得某段太简单，随时可切到模式一直接讲透。"
             f"{card_protocol}"
         )
     elif normalized_mode == "probe":
         mode_label = "苏格拉底自测（遇阻即停）"
         prompt = (
             f"我进入「{term}」的重线【自测模式】。"
-            f"请先阅读 `{socratic_skill}`（负责目标水位上限、诊断节奏与遇阻熔断）和 `{guided_skill}`（负责补讲时的定义严谨与正常表达）。{files_hint}"
-            f"{style_guard}"
-            f"{prereq_calibration}"
-            "\n\n确认目标水位与前置知识范围后，从本层最基础的 1 道具体问题开始，问完停下等我答；"
-            "只要我连续 1–2 题卡壳或说停，立刻中止升级追问，当场用 2–3 句正常话补清原理。"
+            f"请先阅读 `{socratic_skill}`（负责目标水位上限、诊断节奏与遇阻熔断）和 `{guided_skill}`（负责补讲时的定义严谨与正常表达）。"
+            f"{files_hint}{workbench_guard}{turn1_gate}"
+            "确认水位上限与前置范围后，从本层最基础的 1 道具体问题开始，问完停下等我答。"
             f"{card_protocol}"
         )
     else:
         mode_label = "直接讲清（guided-concept-learning 模式一）"
         prompt = (
-            f"我进入「{term}」的重线【单次讲解模式】。"
-            f"请务必先阅读 `{guided_skill}`，严格遵守其中的「模式一：单次讲解」、总契约、术语定义契约、假设与取舍契约与写作纪律。"
-            f"{files_hint}"
-            f"{style_guard}"
-            f"{prereq_calibration}"
-            "\n\n摸清前置知识范围（以及目标层次，若轻线里尚不明确）后，再顺着轻线方向展开正文："
-            "讲清核心动机、一个贯穿始终的具体日常例子、精确定义与判定规则，以及哪些是问题逼出的必要设计、哪些是可以别选的假设与边界（不考题轰炸，不擅自下钻无关底层细节）；"
-            "另外「单次讲解」和「敏捷学习」两种模式共存，过程中如果我感到困惑、想更具体更有动机地沿反例一步步建起模型，随时可以切到敏捷学习 `v0 → vN`。"
+            f"我进入「{term}」的重线【单次讲解模式（`guided-concept-learning` 模式一）】。"
+            f"请务必先阅读 `{guided_skill}`。{files_hint}{workbench_guard}{turn1_gate}{promote_hint}"
+            "两种模式共存：过程中若我感到困惑或想沿反例一步步建模型，随时可切到模式二敏捷学习 `v0 → vN`。"
             f"{card_protocol}"
         )
+    return mode_label, prompt
+
+
+def _build_resume_enter_prompt(
+    ctx: dict[str, Any],
+    *,
+    mode: str = "agile",
+    skills_dir: Path | None = None,
+) -> tuple[str, str]:
+    """Build `(mode_label, initial_prompt)` for deterministic cold-start recovery of a dormant topic."""
+    base_skills = skills_dir or (Path.home() / ".gemini" / "config" / "skills")
+    guided_skill = base_skills / "guided-concept-learning" / "SKILL.md"
+    socratic_skill = base_skills / "socratic-tutor" / "SKILL.md"
+    rigorous_skill = base_skills / "rigorous-anki-card-authoring" / "SKILL.md"
+
+    project_dir = Path(__file__).resolve().parent
+    venv_py = project_dir / ".venv" / "bin" / "python"
+    py_exe = str(venv_py) if venv_py.is_file() else "python3"
+    dual_track_py = project_dir / "dual_track.py"
+
+    snapshot = staging.format_resume_snapshot(ctx)
+    card_protocol = _build_card_protocol(
+        str(ctx["term"]),
+        str(ctx["slug"]),
+        py_exe=py_exe,
+        dual_track_py=dual_track_py,
+        rigorous_skill=rigorous_skill,
+    )
+    mode_label = f"冷启动热恢复 → {ctx['term']}（距上次 {ctx['days_idle']} 天）"
+    prompt = (
+        f"我回到搁置的主题「{ctx['term']}」（工作目录：`{ctx['topic_dir']}`，本次偏好模式：{mode}）。\n"
+        f"请先阅读 `{guided_skill}`（以及按需使用 `{socratic_skill}` 的遇阻即停轻探针），严禁让我从头重读整篇初学长文 `README.md`。\n\n"
+        "下面是工具已经帮我抽好的确定性热启动快照：\n\n"
+        f"{snapshot}\n\n"
+        "请你直接做三步热启动（正常流畅汉语、禁用对比否定与公文标签）：\n"
+        "1. 用 ≤ 15 行把上面演进脉络、当前完整模型骨架和上次停下的缺口浓缩出来，让我 30 秒恢复上下文；\n"
+        "2. 只出 1–2 道遇阻即停的轻探针（优先测上次 `blocks` / `fuzzy` 或进入下一缺口必需的核心前提），问完停下等我答；\n"
+        "3. 答对的直接跳过，忘掉的当场用 2–3 句补齐并记入 P0 候选，随即直接切入下一条缺口（并可随时在单次讲解与敏捷迭代间切换）。"
+        f"{card_protocol}"
+    )
     return mode_label, prompt
 
 
@@ -549,14 +572,12 @@ def _enter_heavy(
     sdir = paths["staging_root"] / slug
     if not sdir.is_dir():
         raise FileNotFoundError(f"Staging dir not found: {sdir}")
-    st = staging.read_heavy_status(sdir)
     meta = (
         json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
         if (sdir / "meta.json").is_file()
         else {"term": slug}
     )
     term = str(meta.get("term") or slug)
-    heavy_conv_id = st.get("heavy_conv_id") or meta.get("heavy_conv_id")
     _touch_learning_session(slug, learn_dir, f"enter_{mode}")
 
     dossier_path = sdir / "dossier.md"
@@ -567,12 +588,42 @@ def _enter_heavy(
         print(ui.fg(ui.GREEN, f"\n{ui.ICON_CHECK} 资料已就绪 → {mode_label}", bold=True))
     else:
         print(ui.fg(ui.PEACH, f"\n{ui.ICON_COG} 正在交接 → {mode_label}"))
+    # Always start a clean interactive session (never inherit background H2 web-search worker context)
     agy_runner.exec_interactive_agy(
-        conversation_id=heavy_conv_id,
+        conversation_id=None,
         model=heavy_model,
         cwd=sdir,
         initial_prompt=prompt,
     )
+
+
+def _cmd_resume(args: argparse.Namespace) -> int:
+    try:
+        slug, topic_dir = anki_bridge.resolve_topic_source(args.topic, learn_dir=args.learn_dir)
+        ctx = staging.build_resume_context(topic_dir, slug=slug, learn_dir=args.learn_dir)
+    except Exception as exc:
+        print(f"❌ 冷启动失败：{exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(ctx, ensure_ascii=False, indent=2))
+        return 0
+
+    snapshot = staging.format_resume_snapshot(ctx)
+    if args.dry_run:
+        print(snapshot)
+        return 0
+
+    _touch_learning_session(slug, args.learn_dir, f"resume_{args.mode}")
+    mode_label, prompt = _build_resume_enter_prompt(ctx, mode=args.mode)
+    print(ui.fg(ui.GREEN, f"\n{ui.ICON_CHECK} {mode_label}", bold=True))
+    agy_runner.exec_interactive_agy(
+        conversation_id=None,
+        model=args.heavy_model,
+        cwd=topic_dir,
+        initial_prompt=prompt,
+    )
+    return 0
 
 
 def _cmd_enter(args: argparse.Namespace) -> int:
@@ -1368,6 +1419,17 @@ def main() -> int:
     )
     pe.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
     pe.set_defaults(func=_cmd_enter)
+
+    pr = sub.add_parser(
+        "resume",
+        help="Cold-start hot-recovery for a dormant ~/learn/<topic> repo (git log + skeleton + state.md)",
+    )
+    pr.add_argument("topic", help="Topic repo name (e.g. formal-verification), slug, or directory path")
+    pr.add_argument("--mode", choices=["agile", "understand", "probe"], default="agile")
+    pr.add_argument("--dry-run", action="store_true", help="Print deterministic hot-start snapshot and exit")
+    pr.add_argument("--json", action="store_true", help="Output deterministic resume context JSON")
+    pr.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
+    pr.set_defaults(func=_cmd_resume)
 
     pp = sub.add_parser("promote", help="Promote staged concept to ~/learn/<slug>-notes git repo")
     pp.add_argument("slug")

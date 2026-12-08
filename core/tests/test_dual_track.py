@@ -168,6 +168,7 @@ def test_fork_parser_cjk_wrap_and_prompt_builders() -> None:
         "profile",
     )
     assert "200 中文字" in p
+    assert "设计空间坐标" in p
 
 
 def test_heavy_enter_prompt_includes_light_log_when_present(tmp_path: Path) -> None:
@@ -189,17 +190,15 @@ def test_heavy_enter_prompt_includes_light_log_when_present(tmp_path: Path) -> N
     _, prompt_with_img = dual_track._build_heavy_enter_prompt("截图测试", sdir, mode="understand")
     assert "capture.png" in prompt_with_img
 
-    # All Heavy Track modes load hand-written guided-concept-learning (never layered-use-learning)
-    # and include silent P0/P1 tracking, proactive checkpoints, and in-session card commands
+    # All Heavy Track modes load hand-written guided-concept-learning as SSOT (never layered-use-learning),
+    # include Turn 1 prereq check, promote target, and silent P0/P1 card protocol without duplicating SKILL.md prose
     for mode in ("understand", "agile", "task", "probe"):
         _, mp = dual_track._build_heavy_enter_prompt("对偶空间", sdir, mode=mode, slug="dual-space")
         assert "guided-concept-learning/SKILL.md" in mp
         assert "layered-use-learning" not in mp
         assert "本层给你的抽象契约" not in mp
         assert "Use Mode" not in mp
-        assert "信息密度要合适" in mp
-        assert "开讲前先摸清前置知识范围" in mp
-        assert "可以不只摸一次底" in mp
+        assert "唯一真源" in mp
         assert "熟 / 模糊 / 不了解" in mp
         assert "【候选复习卡】" in mp
         assert "Dual-Track::巩固::对偶空间" in mp
@@ -207,13 +206,11 @@ def test_heavy_enter_prompt_includes_light_log_when_present(tmp_path: Path) -> N
         assert "cards dual-space --from-json cards-draft.json -y" in mp
         assert "mindmap" in mp
     _, agile_prompt = dual_track._build_heavy_enter_prompt("对偶空间", sdir, mode="agile", slug="dual-space")
-    assert "反例共同建构" in agile_prompt
-    assert "严禁从成品规范或教科书公理清单里扣掉一两条来冒充" in agile_prompt
-    assert "不在 `v0` 同轮塞考题" in agile_prompt
-    assert "苏格拉底式提问" in agile_prompt
-    assert "随时可以切到单次讲解" in agile_prompt
+    assert "promote dual-space" in agile_prompt
+    assert "严禁在 `_staging/` 目录里嵌套建 `notes/`" in agile_prompt
+    assert "随时可切到模式一" in agile_prompt
     _, direct_prompt = dual_track._build_heavy_enter_prompt("对偶空间", sdir, mode="understand", slug="dual-space")
-    assert "随时可以切到敏捷学习" in direct_prompt
+    assert "随时可切到模式二" in direct_prompt
 
     light_img_prompt = prompts.build_light_initial_prompt(
         "截图测试",
@@ -235,3 +232,56 @@ def test_heavy_enter_prompt_includes_light_log_when_present(tmp_path: Path) -> N
         staging_dir=sdir,
     )
     assert "capture.png" in h2_img_prompt
+
+
+def test_enter_heavy_always_starts_clean_session_and_resume_extracts_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "CI Test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "ci@example.com")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "CI Test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "ci@example.com")
+
+    learn_dir = tmp_path / "learn"
+    cap = staging.record_capture("红黑树", learn_dir=learn_dir)
+    sdir = Path(cap["staging_dir"])
+    staging.write_heavy_status(sdir, "ready", heavy_conv_id="bg-dossier-worker-999")
+    staging.update_capture_fields(cap["slug"], learn_dir=learn_dir, heavy_conv_id="bg-dossier-worker-999")
+
+    launched: list[dict[str, Any]] = []
+
+    def fake_exec(**kwargs: Any) -> None:
+        launched.append(kwargs)
+
+    monkeypatch.setattr(dual_track.agy_runner, "exec_interactive_agy", fake_exec)
+    dual_track._enter_heavy(cap["slug"], mode="agile", heavy_model="gemini-4-neon-high", learn_dir=learn_dir)
+    assert len(launched) == 1
+    # Must NEVER inherit background H2 dossier worker conversation_id
+    assert launched[0]["conversation_id"] is None
+
+    # Test deterministic cold-start resume snapshot on a promoted repo
+    repo = staging.promote_to_learn_repo(cap["slug"], learn_dir=learn_dir)
+    (repo / "README.md").write_text(
+        "# 红黑树 · 敏捷学习笔记\n\n## 动机\nBST 在递增插入时退化为链表。\n\n## 模型\n很长的正文细节…\n\n## 缺口清单\n- 内在矛盾：多键节点指针难写\n",
+        encoding="utf-8",
+    )
+    (repo / "state.md").write_text(
+        "## Reality Map\n- blocks: 删除时的双黑修复\n- fuzzy: 2-3树与红边对应\n",
+        encoding="utf-8",
+    )
+    ctx = staging.build_resume_context(repo, slug="红黑树", learn_dir=learn_dir)
+    assert ctx["term"] == "红黑树 · 敏捷学习笔记"
+    assert ctx["git_log"]
+    assert "删除时的双黑修复" in ctx["state_md"]
+    assert "## 动机" in ctx["readme_skeleton"]
+    assert "## 缺口清单" in ctx["readme_skeleton"]
+    assert "很长的正文细节" not in ctx["readme_skeleton"]
+
+    snap = staging.format_resume_snapshot(ctx)
+    assert "热启动快照" in snap
+    assert "删除时的双黑修复" in snap
+
+    _, resume_prompt = dual_track._build_resume_enter_prompt(ctx, mode="agile")
+    assert "严禁让我从头重读整篇初学长文" in resume_prompt
+    assert "1–2 道遇阻即停的轻探针" in resume_prompt
+    assert "【候选复习卡】" in resume_prompt
