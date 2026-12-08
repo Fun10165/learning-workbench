@@ -513,14 +513,16 @@ class Spinner:
 
 
 class LiveStreamPrinter:
-    """Stop spinner on first token and stream text deltas immediately to the terminal."""
+    """Stream tokens live on first delta, then atomically replace with the styled card."""
 
-    def __init__(self, label: str = "速解中…") -> None:
+    def __init__(self, label: str = "速解中…", *, leading_blank: bool = True) -> None:
         self._spinner = Spinner(label)
+        self._leading_blank = leading_blank
         self._started = False
-        self._at_line_start = True
+        self._finalized = False
+        self._lines_emitted = 0
+        self._col = 0
         self._pending_star = False
-        self._ended_with_newline = True
 
     def __enter__(self) -> LiveStreamPrinter:
         self._spinner.__enter__()
@@ -529,10 +531,14 @@ class LiveStreamPrinter:
     def write(self, delta: str) -> None:
         if not delta or not is_tty():
             return
+        term_cols = shutil.get_terminal_size((66, 28)).columns
+        max_col = max(20, min(term_cols - 2, target_width()))
         if not self._started:
             self._spinner.stop()
             self._started = True
-            sys.stdout.write("\n")
+            if self._leading_blank:
+                sys.stdout.write("\n")
+                self._lines_emitted = 1
         # Strip stray markdown `**` across chunk boundaries without buffering lines
         text = ("*" + delta) if self._pending_star else delta
         self._pending_star = text.endswith("*") and not text.endswith("**")
@@ -541,18 +547,48 @@ class LiveStreamPrinter:
         text = text.replace("**", "")
         if not text:
             return
-        r, g, b = TEXT
+        r, g, b = SUBTEXT0
         out_parts: list[str] = []
         for ch in text:
-            if self._at_line_start and ch != "\n":
-                out_parts.append("  ")
-                self._at_line_start = False
-            out_parts.append(ch)
+            if ch == "\r":
+                continue
             if ch == "\n":
-                self._at_line_start = True
-        sys.stdout.write(f"\033[38;2;{r};{g};{b}m{''.join(out_parts)}\033[0m")
-        sys.stdout.flush()
-        self._ended_with_newline = text.endswith("\n")
+                out_parts.append("\n")
+                self._lines_emitted += 1
+                self._col = 0
+                continue
+            if self._col == 0:
+                out_parts.append("  ")
+                self._col = 2
+            cw = char_width(ch)
+            if self._col + cw > max_col and self._col > 2:
+                out_parts.append("\n  ")
+                self._lines_emitted += 1
+                self._col = 2
+            out_parts.append(ch)
+            self._col += cw
+        if out_parts:
+            sys.stdout.write(f"\033[38;2;{r};{g};{b}m{''.join(out_parts)}\033[0m")
+            sys.stdout.flush()
+
+    def finish_rendered(self, rendered: str) -> None:
+        """Replace the raw live stream preview in-place with the fully styled card."""
+        self._spinner.stop()
+        self._finalized = True
+        prefix = "\n" if self._leading_blank else ""
+        if not is_tty() or not self._started:
+            sys.stdout.write(f"{prefix}{rendered}\n")
+            sys.stdout.flush()
+            return
+        term_rows = shutil.get_terminal_size((66, 28)).lines
+        if self._lines_emitted < max(4, term_rows - 1):
+            move_up = f"\033[{self._lines_emitted}A" if self._lines_emitted > 0 else ""
+            sys.stdout.write(f"{move_up}\r\033[J{prefix}{rendered}\n")
+            sys.stdout.flush()
+        else:
+            trail = "\n" if self._col > 0 else ""
+            sys.stdout.write(f"{trail}\n{rendered}\n")
+            sys.stdout.flush()
 
     @property
     def streamed(self) -> bool:
@@ -560,10 +596,10 @@ class LiveStreamPrinter:
 
     def __exit__(self, *args: Any) -> None:
         self._spinner.stop()
-        if self._started:
+        if self._started and not self._finalized:
             if self._pending_star:
                 sys.stdout.write("*")
                 self._pending_star = False
-            if not self._ended_with_newline:
+            if self._col > 0:
                 sys.stdout.write("\n")
             sys.stdout.flush()

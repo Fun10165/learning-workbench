@@ -131,12 +131,17 @@ class LightSession:
     def _ensure_direct(self) -> subprocess.Popen[str]:
         if self._direct_proc is not None and self._direct_proc.poll() is None:
             return self._direct_proc
+        agent_cwd = agy_warm.default_light_agent_cwd()
+        effective_cwd = agent_cwd if agent_cwd is not None else self.cwd
+        agent_name = agy_warm.DEFAULT_LIGHT_AGENT if agent_cwd is not None else None
         cmd = agy_warm.build_stream_cmd(
-            self.model, disable_slash_commands=self.disable_slash_commands
+            self.model,
+            disable_slash_commands=self.disable_slash_commands,
+            agent=agent_name,
         )
         self._direct_proc = subprocess.Popen(
             cmd,
-            cwd=str(self.cwd) if self.cwd else None,
+            cwd=str(effective_cwd) if effective_cwd else None,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

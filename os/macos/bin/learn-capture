@@ -50,31 +50,52 @@ if [[ -f "$DEBOUNCE_FILE" ]]; then
 fi
 printf "%s" "$NOW_MS" > "$DEBOUNCE_FILE" 2>/dev/null || true
 
-# 1. Start frontmost app / window title / URL capture asynchronously BEFORE opening Kitty
+# 1. Snapshot frontmost app (~12ms via lsappinfo) BEFORE Kitty opens so focus never races,
+#    then fetch window title / browser URL asynchronously in parallel with Kitty + Python boot.
 CTX_FILE="$CACHE_DIR/ctx-$$.tsv"
+FRONT_ASN="$(lsappinfo front 2>/dev/null || true)"
+FRONT_INFO=""
+if [[ -n "$FRONT_ASN" ]]; then
+  FRONT_INFO="$(lsappinfo info -only name -only bundleID "$FRONT_ASN" 2>/dev/null || true)"
+fi
+FRONT_APP="$(printf "%s\n" "$FRONT_INFO" | head -n 1 | sed -nE 's/^"([^"]+)".*/\1/p')"
+FRONT_BID="$(printf "%s\n" "$FRONT_INFO" | sed -nE 's/^[[:space:]]*bundleID="([^"]+)".*/\1/p' | head -n 1)"
 (
-  CTX_RAW=$(osascript <<'APPLESCRIPT' 2>/dev/null || true
-tell application "System Events"
-  set frontProc to first application process whose frontmost is true
-  set appName to name of frontProc
+  CTX_RAW=$(osascript - "$FRONT_APP" "$FRONT_BID" <<'APPLESCRIPT' 2>/dev/null || true
+on run argv
+  set appName to item 1 of argv
+  set bundleId to item 2 of argv
   set winTitle to ""
-  try
-    set winTitle to name of front window of frontProc
-  end try
-end tell
-set pageURL to ""
-if appName is "Google Chrome" then
-  try
-    tell application "Google Chrome" to set pageURL to URL of active tab of front window
-  end try
-else if appName is "Safari" then
-  try
-    tell application "Safari" to set pageURL to URL of current tab of front window
-  end try
-end if
-return appName & tab & winTitle & tab & pageURL
+  set pageURL to ""
+  if bundleId is "com.google.Chrome" then
+    try
+      tell application id "com.google.Chrome"
+        set winTitle to title of active tab of front window
+        set pageURL to URL of active tab of front window
+      end tell
+    end try
+  else if bundleId is "com.apple.Safari" then
+    try
+      tell application id "com.apple.Safari"
+        set winTitle to name of current tab of front window
+        set pageURL to URL of current tab of front window
+      end tell
+    end try
+  else if bundleId is not "" then
+    try
+      tell application "System Events"
+        set targetProc to first application process whose bundle identifier is bundleId
+        set winTitle to name of front window of targetProc
+      end tell
+    end try
+  end if
+  return appName & tab & winTitle & tab & pageURL
+end run
 APPLESCRIPT
   )
+  if [[ -z "$CTX_RAW" && -n "$FRONT_APP" ]]; then
+    CTX_RAW="${FRONT_APP}		"
+  fi
   printf "%s" "$CTX_RAW" > "${CTX_FILE}.part" && mv "${CTX_FILE}.part" "$CTX_FILE"
 ) >/dev/null 2>&1 &
 

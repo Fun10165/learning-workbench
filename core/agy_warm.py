@@ -32,7 +32,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 DEFAULT_LIGHT_MODEL = os.environ.get("DUAL_TRACK_LIGHT_MODEL", "gemini-4-hydrogen-low")
+DEFAULT_LIGHT_AGENT = "light-track"
 STANDBY_MAX_AGE_SECONDS = 6 * 3600
+
+
+def default_light_agent_cwd() -> Path | None:
+    """Return the minimal zero-tool Light Track agent workspace if present."""
+    candidate = Path(__file__).resolve().parent / "light_agent"
+    agent_file = candidate / ".agents" / "agents" / DEFAULT_LIGHT_AGENT / "agent.md"
+    return candidate if agent_file.is_file() else None
 
 
 def default_socket_path() -> Path:
@@ -50,7 +58,12 @@ def find_agy_binary() -> str:
     raise FileNotFoundError("Could not find `agy` CLI in PATH or ~/.local/bin/agy")
 
 
-def build_stream_cmd(model: str, *, disable_slash_commands: bool = True) -> list[str]:
+def build_stream_cmd(
+    model: str,
+    *,
+    disable_slash_commands: bool = True,
+    agent: str | None = None,
+) -> list[str]:
     cmd = [
         find_agy_binary(),
         "--model",
@@ -60,6 +73,8 @@ def build_stream_cmd(model: str, *, disable_slash_commands: bool = True) -> list
         "--output-format",
         "stream-json",
     ]
+    if agent:
+        cmd.extend(["--agent", agent])
     if disable_slash_commands:
         cmd.append("--disable-slash-commands")
     return cmd
@@ -99,10 +114,16 @@ class WarmWorker:
 
 
 def _default_spawn(model: str, cwd: Path | None) -> subprocess.Popen[str]:
-    cmd = build_stream_cmd(model)
+    agent_cwd = default_light_agent_cwd()
+    effective_cwd = cwd if cwd is not None else agent_cwd
+    agent_name: str | None = None
+    if effective_cwd is not None:
+        if (effective_cwd / ".agents" / "agents" / DEFAULT_LIGHT_AGENT / "agent.md").is_file():
+            agent_name = DEFAULT_LIGHT_AGENT
+    cmd = build_stream_cmd(model, agent=agent_name)
     return subprocess.Popen(
         cmd,
-        cwd=str(cwd) if cwd else None,
+        cwd=str(effective_cwd) if effective_cwd else None,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -124,7 +145,7 @@ class AgyWarmDaemon:
     ) -> None:
         self.model = model
         self.socket_path = (socket_path or default_socket_path()).expanduser()
-        self.cwd = cwd or Path.home()
+        self.cwd = cwd or default_light_agent_cwd() or Path.home()
         self._spawner = spawner or _default_spawn
         self._lock = threading.Lock()
         self._standby: WarmWorker | None = None

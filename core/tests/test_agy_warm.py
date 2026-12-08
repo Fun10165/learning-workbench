@@ -134,3 +134,37 @@ def test_load_ctx_file_reads_and_cleans_up(tmp_path: Path) -> None:
     app, title, url = dual_track._load_ctx_file(ctx)
     assert (app, title, url) == ("Google Chrome", "Rust Docs", "https://doc.rust-lang.org")
     assert not ctx.exists()
+
+
+def test_default_light_agent_cwd_exists() -> None:
+    agent_cwd = agy_warm.default_light_agent_cwd()
+    assert agent_cwd is not None
+    assert (agent_cwd / ".agents" / "agents" / agy_warm.DEFAULT_LIGHT_AGENT / "agent.md").is_file()
+
+
+def test_live_stream_printer_replaces_preview_with_styled_card(monkeypatch: Any) -> None:
+    import io
+    import os
+    import ui
+
+    buf = io.StringIO()
+    monkeypatch.setattr(ui, "is_tty", lambda: True)
+    monkeypatch.setattr(ui.sys, "stdout", buf)
+    monkeypatch.setattr(
+        ui.shutil, "get_terminal_size", lambda *_a, **_kw: os.terminal_size((66, 28))
+    )
+
+    sample = "本质：测试定义\n动机：测试动机\n坐标：测试坐标\n\n1. 分支一\n2. 分支二\n3. 分支三"
+    rendered = ui.render_light_card(sample, parse_forks=True)
+    with ui.LiveStreamPrinter("速解中…", leading_blank=True) as printer:
+        printer._spinner.stop()
+        printer.write("本质：测试定义\n")
+        printer.write("动机：测试动机")
+        assert printer.streamed is True
+        assert printer._lines_emitted == 2
+        printer.finish_rendered(rendered)
+
+    out = buf.getvalue()
+    assert "\033[2A\r\033[J" in out
+    assert "选择探索分支" in out
+    assert ui.ACCENT_BAR in out

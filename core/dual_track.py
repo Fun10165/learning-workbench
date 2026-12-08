@@ -244,23 +244,21 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         staging.update_capture_fields(slug, learn_dir=args.learn_dir, light_conv_id=cid)
 
     with agy_runner.LightSession(model=args.light_model, cwd=sdir) as light_session:
-        with ui.LiveStreamPrinter("速解中…") as stream_ui:
+        with ui.LiveStreamPrinter("速解中…", leading_blank=True) as stream_ui:
             result = light_session.send_turn(
                 initial_prompt,
                 on_delta=stream_ui.write,
                 on_init=_on_init,
             )
-            did_stream = stream_ui.streamed
+            response_text = result.get("response", "")
+            stream_ui.finish_rendered(render_light_response(response_text, parse_forks=True))
         light_conv_id = result.get("conversation_id")
-        response_text = result.get("response", "")
         if light_conv_id:
             staging.update_capture_fields(slug, learn_dir=args.learn_dir, light_conv_id=light_conv_id)
         staging.append_light_log(sdir, "Light (Initial)", response_text)
         forks = _extract_forks(response_text)
         subforks: dict[str, str] = {}
         explored_forks: set[str] = set()
-        if not did_stream:
-            print(render_light_response(response_text, parse_forks=True))
 
         if args.once or not sys.stdin.isatty():
             return 0
@@ -335,19 +333,17 @@ def _cmd_capture(args: argparse.Namespace) -> int:
 
             heavy_state = staging.read_heavy_status(sdir).get("state", "unknown")
             followup_prompt = prompts.build_light_followup_prompt(steering_text, heavy_state)
-            with ui.LiveStreamPrinter("思考中…") as followup_ui:
+            with ui.LiveStreamPrinter("思考中…", leading_blank=True) as followup_ui:
                 followup = light_session.send_turn(
                     followup_prompt,
                     on_delta=followup_ui.write,
                 )
-                followup_streamed = followup_ui.streamed
-            reply = followup.get("response", "")
+                reply = followup.get("response", "")
+                followup_ui.finish_rendered(render_light_response(reply, parse_forks=False))
             if followup.get("conversation_id"):
                 light_conv_id = followup["conversation_id"]
             subforks = _extract_subforks(reply)
             show_dock = True
-            if not followup_streamed:
-                print("\n" + render_light_response(reply, parse_forks=False))
             staging.append_light_log(sdir, "Light (Follow-up)", reply)
 
 
