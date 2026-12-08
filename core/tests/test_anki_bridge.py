@@ -73,6 +73,15 @@ def test_parse_and_validate_cards_normalizes_9_fields() -> None:
     assert "topic::威猛先生" in first["tags"]
 
 
+def _make_template_dir(tmp_path: Path) -> Path:
+    tpl = tmp_path / "anki-open-template"
+    tpl.mkdir(parents=True, exist_ok=True)
+    (tpl / "front.html").write_text("<div>{{question}}</div>", encoding="utf-8")
+    (tpl / "back.html").write_text("<div>{{answer}}</div>", encoding="utf-8")
+    (tpl / "styles.css").write_text(".card { color: #222; }", encoding="utf-8")
+    return tpl
+
+
 def test_export_cards_apkg_produces_valid_9_field_package(tmp_path: Path) -> None:
     cards = anki_bridge.parse_and_validate_cards(
         SAMPLE_DRAFT, slug="威猛先生", topic_repo="_staging/威猛先生"
@@ -82,6 +91,7 @@ def test_export_cards_apkg_produces_valid_9_field_package(tmp_path: Path) -> Non
         cards,
         deck_name="Dual-Track::威猛先生",
         output_path=apkg_path,
+        template_dir=_make_template_dir(tmp_path),
     )
     assert apkg_path.is_file()
     assert res["count"] == 2
@@ -102,7 +112,7 @@ def test_export_cards_apkg_produces_valid_9_field_package(tmp_path: Path) -> Non
     assert "&lt;Al&gt;" in qa_fields[4]
 
 
-def test_push_cards_via_anki_connect_mocked(monkeypatch: Any) -> None:
+def test_push_cards_via_anki_connect_mocked(tmp_path: Path, monkeypatch: Any) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
 
     def fake_invoke(action: str, params: dict[str, Any] | None = None, **_kw: Any) -> Any:
@@ -123,6 +133,7 @@ def test_push_cards_via_anki_connect_mocked(monkeypatch: Any) -> None:
         cards,
         deck_name="Dual-Track::威猛先生",
         sync_template=True,
+        template_dir=_make_template_dir(tmp_path),
     )
     assert res["backend"] == "anki-connect"
     assert res["added"] == 2

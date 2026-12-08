@@ -94,7 +94,13 @@ def test_heavy_worker_wakes_on_steering_and_resteers(
     assert st["steering_rev"] == 2
 
 
-def test_promote_creates_git_repo_with_readme_dossier_and_state(tmp_path: Path) -> None:
+def test_promote_creates_git_repo_with_readme_dossier_and_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "CI Test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "ci@example.com")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "CI Test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "ci@example.com")
     learn_dir = tmp_path / "learn"
     cap = staging.record_capture("Sticky Bit", learn_dir=learn_dir)
     sdir = Path(cap["staging_dir"])
