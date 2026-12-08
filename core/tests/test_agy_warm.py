@@ -142,7 +142,49 @@ def test_default_light_agent_cwd_exists() -> None:
     assert (agent_cwd / ".agents" / "agents" / agy_warm.DEFAULT_LIGHT_AGENT / "agent.md").is_file()
 
 
-def test_live_stream_printer_replaces_preview_with_styled_card(monkeypatch: Any) -> None:
+def _replay_ansi_screen(stream: str, cols: int = 66) -> list[str]:
+    """Minimal ANSI terminal screen simulator for verifying LiveStreamPrinter output."""
+    import re
+    import ui
+
+    # Strip DEC sync-output and cursor visibility controls before replaying cursor ops
+    cleaned = (
+        stream.replace("\033[?2026h", "")
+        .replace("\033[?2026l", "")
+        .replace("\033[?25l", "")
+        .replace("\033[?25h", "")
+    )
+    token_re = re.compile(r"(\033\[\d+A|\033\[2K|\033\[J|\r|\n)")
+    rows: list[str] = [""]
+    cur = 0
+    for part in token_re.split(cleaned):
+        if not part:
+            continue
+        if part.startswith("\033[") and part.endswith("A"):
+            n = int(part[2:-1])
+            cur = max(0, cur - n)
+        elif part == "\033[2K":
+            rows[cur] = ""
+        elif part == "\033[J":
+            rows = rows[: cur + 1]
+            rows[cur] = ""
+        elif part == "\r":
+            pass
+        elif part == "\n":
+            cur += 1
+            while len(rows) <= cur:
+                rows.append("")
+        else:
+            rows[cur] += part
+            # Sanity-check our assumption: rendered lines stay within terminal width
+            assert ui.display_width(rows[cur]) <= cols
+    # Trim trailing empty cursor line after final \n
+    if rows and rows[-1] == "":
+        rows = rows[:-1]
+    return rows
+
+
+def test_live_stream_printer_renders_styled_card_incrementally(monkeypatch: Any) -> None:
     import io
     import os
     import ui
@@ -154,17 +196,81 @@ def test_live_stream_printer_replaces_preview_with_styled_card(monkeypatch: Any)
         ui.shutil, "get_terminal_size", lambda *_a, **_kw: os.terminal_size((66, 28))
     )
 
-    sample = "本质：测试定义\n动机：测试动机\n坐标：测试坐标\n\n1. 分支一\n2. 分支二\n3. 分支三"
-    rendered = ui.render_light_card(sample, parse_forks=True)
-    with ui.LiveStreamPrinter("速解中…", leading_blank=True) as printer:
-        printer._spinner.stop()
-        printer.write("本质：测试定义\n")
-        printer.write("动机：测试动机")
-        assert printer.streamed is True
-        assert printer._lines_emitted == 2
-        printer.finish_rendered(rendered)
+    sample = (
+        "本质：老师不直接给答案，而是靠连续追问帮学生自己发现逻辑漏洞的对话方法。\n"
+        "动机：单向灌输容易只背结论，遇到新问题就卡壳。\n"
+        "坐标：属于教育学与古希腊哲学实践层，和反诘法相邻。\n\n"
+        "1. 辅导或自学时怎么设计追问链条，先不管哲学史。\n"
+        "2. 它和诱导提问或杠精盘问的边界在哪，何时失效。\n"
+        "3. 溯源柏拉图对话录里的产婆术，看它如何逼出定义。"
+    )
+    # Stream in realistic jagged 2-character deltas (splits labels, colons, numbers, CJK lines)
+    chunks = [sample[i : i + 2] for i in range(0, len(sample), 2)]
+    saw_live_box = False
+    saw_live_accent = False
 
-    out = buf.getvalue()
-    assert "\033[2A\r\033[J" in out
-    assert "选择探索分支" in out
-    assert ui.ACCENT_BAR in out
+    with ui.LiveStreamPrinter("速解中…", parse_forks=True, leading_blank=True, min_interval=0.0) as printer:
+        printer._spinner.stop()
+        for ch in chunks:
+            printer.write(ch)
+            if printer.streamed:
+                screen = _replay_ansi_screen(buf.getvalue(), cols=66)
+                joined = "\n".join(ui.strip_ansi(r) for r in screen)
+                # Raw unformatted "本质：" or bare "1." must NEVER appear on screen
+                assert "本质：" not in joined
+                assert "动机：" not in joined
+                assert "坐标：" not in joined
+                if ui.ACCENT_BAR in joined:
+                    saw_live_accent = True
+                if "╭─" in joined and "╰" in joined:
+                    saw_live_box = True
+                    # Verify box right borders stay laser-aligned on every live frame
+                    box_rows = [
+                        ui.strip_ansi(r)
+                        for r in screen
+                        if ui.strip_ansi(r).startswith(("╭", "│", "╰"))
+                    ]
+                    widths = {ui.display_width(r) for r in box_rows}
+                    assert len(widths) == 1, f"Misaligned live box widths: {widths} -> {box_rows}"
+        printer.finish(sample)
+
+    assert saw_live_accent is True
+    assert saw_live_box is True
+    raw_out = buf.getvalue()
+    assert "\033[?2026h" in raw_out and "\033[?2026l" in raw_out
+    assert "\033[?25l" in raw_out and raw_out.endswith("\033[?25h")
+
+    final_screen = _replay_ansi_screen(raw_out, cols=66)
+    expected = [""] + ui.render_light_card(sample, parse_forks=True, streaming=False).splitlines()
+    assert final_screen == expected
+    assert ui.STREAM_CARET not in "\n".join(final_screen)
+
+
+def test_live_stream_printer_followup_and_small_viewport(monkeypatch: Any) -> None:
+    import io
+    import os
+    import ui
+
+    buf = io.StringIO()
+    monkeypatch.setattr(ui, "is_tty", lambda: True)
+    monkeypatch.setattr(ui.sys, "stdout", buf)
+    monkeypatch.setattr(
+        ui.shutil, "get_terminal_size", lambda *_a, **_kw: os.terminal_size((66, 12))
+    )
+
+    reply = (
+        "比如在伦理讨论课上，学生认为好心办坏事就不该担责。\n\n"
+        "老师顺着他的前提追问反例，让他自己修正边界。\n\n"
+        "a. 对方死不认账怎么收场？\n"
+        "b. 和普通辩论抬杠差在哪？"
+    )
+    with ui.LiveStreamPrinter("思考中…", parse_forks=False, leading_blank=True, min_interval=0.0) as printer:
+        printer._spinner.stop()
+        for i in range(0, len(reply), 3):
+            printer.write(reply[i : i + 3])
+        printer.finish(reply)
+
+    final_screen = _replay_ansi_screen(buf.getvalue(), cols=66)
+    expected = [""] + ui.render_light_card(reply, parse_forks=False, streaming=False).splitlines()
+    assert final_screen == expected
+    assert "继续浅追" in "\n".join(ui.strip_ansi(r) for r in final_screen)

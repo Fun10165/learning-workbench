@@ -244,14 +244,14 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         staging.update_capture_fields(slug, learn_dir=args.learn_dir, light_conv_id=cid)
 
     with agy_runner.LightSession(model=args.light_model, cwd=sdir) as light_session:
-        with ui.LiveStreamPrinter("速解中…", leading_blank=True) as stream_ui:
+        with ui.LiveStreamPrinter("速解中…", parse_forks=True, leading_blank=True) as stream_ui:
             result = light_session.send_turn(
                 initial_prompt,
                 on_delta=stream_ui.write,
                 on_init=_on_init,
             )
             response_text = result.get("response", "")
-            stream_ui.finish_rendered(render_light_response(response_text, parse_forks=True))
+            stream_ui.finish(response_text)
         light_conv_id = result.get("conversation_id")
         if light_conv_id:
             staging.update_capture_fields(slug, learn_dir=args.learn_dir, light_conv_id=light_conv_id)
@@ -333,13 +333,13 @@ def _cmd_capture(args: argparse.Namespace) -> int:
 
             heavy_state = staging.read_heavy_status(sdir).get("state", "unknown")
             followup_prompt = prompts.build_light_followup_prompt(steering_text, heavy_state)
-            with ui.LiveStreamPrinter("思考中…", leading_blank=True) as followup_ui:
+            with ui.LiveStreamPrinter("思考中…", parse_forks=False, leading_blank=True) as followup_ui:
                 followup = light_session.send_turn(
                     followup_prompt,
                     on_delta=followup_ui.write,
                 )
                 reply = followup.get("response", "")
-                followup_ui.finish_rendered(render_light_response(reply, parse_forks=False))
+                followup_ui.finish(reply)
             if followup.get("conversation_id"):
                 light_conv_id = followup["conversation_id"]
             subforks = _extract_subforks(reply)

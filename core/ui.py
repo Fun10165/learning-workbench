@@ -51,14 +51,24 @@ _ANSI_RE = re.compile(r"\033(?:\[[0-9;]*m|\][^\a]*\a)")
 _FORK_LINE_RE = re.compile(
     r"^\s*(?:[-*]\s*)?`?(?:\[([1-3])\]|([1-3])[.、)])\s*(.+?)`?\s*$"
 )
+_FORK_STREAM_RE = re.compile(
+    r"^\s*(?:[-*]\s*)?`?(?:\[([1-3])\]|([1-3])[.、)])\s*(.*?)`?\s*$"
+)
 _SUBFORK_LINE_RE = re.compile(
     r"^\s*(?:[-*]\s*)?`?(?:\[([abAB])\]|([abAB])[.、)])\s*(.+?)`?\s*$"
 )
+_SUBFORK_STREAM_RE = re.compile(
+    r"^\s*(?:[-*]\s*)?`?(?:\[([abAB])\]|([abAB])[.、)])\s*(.*?)`?\s*$"
+)
 _LABEL_LINE_RE = re.compile(
-    r"^\s*(?:[-*]\s*)?\*{0,2}(本质|动机|坐标)\*{0,2}\s*[：:]\s*(.+?)\s*$"
+    r"^\s*(?:[-*]\s*)?\*{0,2}(本质|动机|坐标)\*{0,2}\s*[：:]\*{0,2}\s*(.+?)\s*$"
+)
+_LABEL_STREAM_RE = re.compile(
+    r"^\s*(?:[-*]\s*)?\*{0,2}(本质|动机|坐标)\*{0,2}\s*[：:]\*{0,2}\s*(.*?)\s*$"
 )
 _INLINE_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
+STREAM_CARET = "▍"
 
 
 def is_tty() -> bool:
@@ -169,6 +179,16 @@ def strip_ansi(text: str) -> str:
 
 def display_width(text: str) -> int:
     return sum(char_width(c) for c in strip_ansi(text))
+
+
+def visual_rows(line: str, cols: int) -> int:
+    """Number of terminal rows occupied by one logical line (without trailing newline)."""
+    if cols <= 0:
+        return 1
+    w = display_width(line)
+    if w == 0:
+        return 1
+    return (w + cols - 1) // cols
 
 
 def target_width() -> int:
@@ -303,8 +323,53 @@ def render_header(
     return "\n".join(parts)
 
 
-def render_light_card(response_text: str, *, parse_forks: bool = True) -> str:
-    """Render Light Track answer with colored accent bars + optional rounded fork box."""
+def _is_pending_stream_prefix(line: str, *, parse_forks: bool) -> bool:
+    """True when an unfinished last line is an incomplete label/fork prefix (hold 1 token)."""
+    raw = line.strip()
+    if not raw or len(raw) > 8:
+        return False
+    if set(raw) <= {"*", "-", "`", "[", " "}:
+        return True
+    cleaned = raw.lstrip("-*` ").rstrip("*")
+    if not cleaned:
+        return True
+    for lbl in ("本质", "动机", "坐标"):
+        if lbl.startswith(cleaned):
+            return True
+    if parse_forks:
+        if cleaned in {"1", "2", "3", "[1", "[2", "[3", "[1]", "[2]", "[3]"}:
+            return True
+    else:
+        if cleaned.lower() in {"a", "b", "[a", "[b", "[a]", "[b]"}:
+            return True
+    return False
+
+
+def _clean_streaming_text(text: str) -> str:
+    """Trim unclosed trailing markdown delimiters so raw `*`/`**`/`\\`` never flash."""
+    if text.endswith("*") and not text.endswith("**"):
+        text = text[:-1]
+    if text.count("**") % 2 == 1:
+        idx = text.rfind("**")
+        text = text[:idx] + text[idx + 2 :]
+    if text.count("`") % 2 == 1:
+        idx = text.rfind("`")
+        text = text[:idx] + text[idx + 1 :]
+    return text
+
+
+def render_light_card(
+    response_text: str,
+    *,
+    parse_forks: bool = True,
+    streaming: bool = False,
+) -> str:
+    """Render Light Track answer with colored accent bars + optional rounded fork box.
+
+    When `streaming=True`, gracefully handles partial prefixes, empty freshly-opened
+    headers/fork rows, unclosed inline markdown, and places a subtle live caret `▍`
+    at the active end without breaking box borders or CJK wrapping.
+    """
     width = target_width()
     label_meta = {
         "本质": (ICON_BULB, SAPPHIRE),
@@ -313,11 +378,20 @@ def render_light_card(response_text: str, *, parse_forks: bool = True) -> str:
     }
     fork_colors = {"1": SAPPHIRE, "2": MAUVE, "3": PEACH}
 
+    raw_lines = response_text.split("\n")
+    if streaming and raw_lines and _is_pending_stream_prefix(raw_lines[-1], parse_forks=parse_forks):
+        raw_lines = raw_lines[:-1]
+
+    label_re = _LABEL_STREAM_RE if streaming else _LABEL_LINE_RE
+    fork_re = _FORK_STREAM_RE if streaming else _FORK_LINE_RE
+    subfork_re = _SUBFORK_STREAM_RE if streaming else _SUBFORK_LINE_RE
+
     body_sections: list[str] = []
     fork_items: list[tuple[str, str]] = []
     subfork_items: list[tuple[str, str]] = []
+    last_kind: str | None = None
 
-    for raw_line in response_text.splitlines():
+    for raw_line in raw_lines:
         line = raw_line.strip()
         if not line:
             continue
@@ -326,34 +400,57 @@ def render_light_card(response_text: str, *, parse_forks: bool = True) -> str:
         if not parse_forks and ("浅追" in line or "追问" in line) and line.endswith(("：", ":")):
             continue
 
-        lm = _LABEL_LINE_RE.match(line)
+        lm = label_re.match(line)
         if lm:
             label, content = lm.group(1), lm.group(2)
+            if streaming:
+                content = _clean_streaming_text(content)
             icon, color = label_meta[label]
             bar = fg(color, ACCENT_BAR)
             head = f"{bar} {fg(color, f'{icon} {label}', bold=True)}"
-            raw_lines = wrap_cjk(content, max_width=width - 4).splitlines()
-            styled = "\n".join(
-                f"{bar} {style_inline(ln, TEXT)}" for ln in raw_lines
-            )
+            if content:
+                wrapped_lines = wrap_cjk(content, max_width=width - 4).splitlines()
+                styled = "\n".join(
+                    f"{bar} {style_inline(ln, TEXT)}" for ln in wrapped_lines
+                )
+            else:
+                styled = f"{bar} "
             body_sections.append(f"{head}\n{styled}")
+            last_kind = "body"
             continue
 
         if parse_forks:
-            fm = _FORK_LINE_RE.match(line)
+            fm = fork_re.match(line)
             if fm:
                 num = fm.group(1) or fm.group(2)
-                fork_items.append((num, fm.group(3).strip()))
+                item_text = fm.group(3).strip()
+                if streaming:
+                    item_text = _clean_streaming_text(item_text)
+                fork_items.append((num, item_text))
+                last_kind = "fork"
                 continue
         else:
-            sm = _SUBFORK_LINE_RE.match(line)
+            sm = subfork_re.match(line)
             if sm:
                 key = (sm.group(1) or sm.group(2)).lower()
-                subfork_items.append((key, sm.group(3).strip()))
+                item_text = sm.group(3).strip()
+                if streaming:
+                    item_text = _clean_streaming_text(item_text)
+                subfork_items.append((key, item_text))
+                last_kind = "subfork"
                 continue
 
-        wrapped = wrap_cjk(line, max_width=width - 2)
+        body_line = _clean_streaming_text(line) if streaming else line
+        if not body_line:
+            continue
+        wrapped = wrap_cjk(body_line, max_width=width - 2)
         body_sections.append("\n".join(style_inline(ln, TEXT) for ln in wrapped.splitlines()))
+        last_kind = "body"
+
+    caret = fg(LAVENDER, STREAM_CARET) if (streaming and is_tty()) else ""
+
+    if caret and last_kind == "body" and body_sections:
+        body_sections[-1] = body_sections[-1] + caret
 
     blocks: list[str] = []
     if body_sections:
@@ -362,13 +459,15 @@ def render_light_card(response_text: str, *, parse_forks: bool = True) -> str:
     if subfork_items:
         sub_colors = {"a": SKY, "b": LAVENDER}
         sub_lines = [fg(SUBTEXT0, "继续浅追（再深建议敲 e 讲清 / t 实操进重线）")]
-        for key, text in subfork_items:
+        for item_idx, (key, text) in enumerate(subfork_items):
+            is_last_sub = item_idx == len(subfork_items) - 1
             c = sub_colors.get(key, LAVENDER)
             badge = fg_bg(BASE, c, f" {key} ", bold=True)
-            wrapped = wrap_cjk(text, max_width=max(20, width - 6)).splitlines()
+            wrapped = wrap_cjk(text, max_width=max(20, width - 6)).splitlines() if text else [""]
             for idx, wline in enumerate(wrapped):
                 prefix = f"  {badge} " if idx == 0 else "      "
-                sub_lines.append(prefix + style_inline(wline, TEXT))
+                suffix = caret if (caret and last_kind == "subfork" and is_last_sub and idx == len(wrapped) - 1) else ""
+                sub_lines.append(prefix + style_inline(wline, TEXT) + suffix)
         blocks.append("\n".join(sub_lines))
 
     if fork_items:
@@ -378,19 +477,32 @@ def render_light_card(response_text: str, *, parse_forks: bool = True) -> str:
         box_lines = [
             fg(SURFACE1, "╭─") + fg(SUBTEXT0, top_title) + fg(SURFACE1, "─" * rem + "╮")
         ]
-        for num, text in fork_items:
+        for item_idx, (num, text) in enumerate(fork_items):
+            is_last_fork = item_idx == len(fork_items) - 1
             c = fork_colors.get(num, LAVENDER)
             num_badge = fg_bg(BASE, c, f" {num} ", bold=True)
             # Leave 2 extra cols headroom for CJK trailing punctuation (避头点)
-            wrapped = wrap_cjk(
-                text,
-                max_width=max(20, inner_w - 6),
-                first_indent="",
-                subsequent_indent="",
-            ).splitlines()
+            wrapped = (
+                wrap_cjk(
+                    text,
+                    max_width=max(20, inner_w - 6),
+                    first_indent="",
+                    subsequent_indent="",
+                ).splitlines()
+                if text
+                else [""]
+            )
             for idx, wline in enumerate(wrapped):
                 prefix = f"{num_badge} " if idx == 0 else "    "
                 content_str = style_inline(wline, TEXT)
+                if (
+                    caret
+                    and last_kind == "fork"
+                    and is_last_fork
+                    and idx == len(wrapped) - 1
+                    and 4 + display_width(content_str) + 1 <= inner_w
+                ):
+                    content_str += caret
                 pad = max(0, inner_w - (4 + display_width(content_str)))
                 box_lines.append(
                     fg(SURFACE1, "│ ") + prefix + content_str + (" " * pad) + fg(SURFACE1, " │")
@@ -513,82 +625,111 @@ class Spinner:
 
 
 class LiveStreamPrinter:
-    """Stream tokens live on first delta, then atomically replace with the styled card."""
+    """Live styled card renderer using LCP line-diff updates and synchronized frames."""
 
-    def __init__(self, label: str = "速解中…", *, leading_blank: bool = True) -> None:
+    def __init__(
+        self,
+        label: str = "速解中…",
+        *,
+        parse_forks: bool = True,
+        leading_blank: bool = True,
+        min_interval: float = 0.02,
+    ) -> None:
         self._spinner = Spinner(label)
+        self._parse_forks = parse_forks
         self._leading_blank = leading_blank
+        self._min_interval = min_interval
+        self._buf = ""
         self._started = False
         self._finalized = False
-        self._lines_emitted = 0
-        self._col = 0
-        self._pending_star = False
+        self._cursor_hidden = False
+        self._prev_lines: list[str] = []
+        self._last_render_at = 0.0
 
     def __enter__(self) -> LiveStreamPrinter:
         self._spinner.__enter__()
         return self
 
-    def write(self, delta: str) -> None:
-        if not delta or not is_tty():
+    def _to_frame_lines(self, rendered: str) -> list[str]:
+        if not rendered:
+            return []
+        lines = rendered.splitlines()
+        return ([""] + lines) if self._leading_blank else lines
+
+    def _paint_diff(self, new_lines: list[str]) -> None:
+        if new_lines == self._prev_lines:
             return
-        term_cols = shutil.get_terminal_size((66, 28)).columns
-        max_col = max(20, min(term_cols - 2, target_width()))
+        size = shutil.get_terminal_size((66, 28))
+        cols, term_rows = max(1, size.columns), max(4, size.lines)
+
+        # Longest common prefix stays frozen on screen (scrollback-safe & minimal redraw)
+        p = 0
+        limit = min(len(self._prev_lines), len(new_lines))
+        while p < limit and self._prev_lines[p] == new_lines[p]:
+            p += 1
+
+        rows_back = sum(visual_rows(ln, cols) for ln in self._prev_lines[p:])
+        while rows_back >= term_rows and p < len(self._prev_lines):
+            rows_back -= visual_rows(self._prev_lines[p], cols)
+            p += 1
+
+        move_up = f"\033[{rows_back}A" if rows_back > 0 else ""
+        tail = "".join(f"{ln}\n" for ln in new_lines[p:])
+        # DEC mode 2026 synchronized output: single atomic vsync frame (zero flicker in Kitty)
+        sys.stdout.write(f"\033[?2026h{move_up}\r\033[J{tail}\033[?2026l")
+        sys.stdout.flush()
+        self._prev_lines = new_lines
+
+    def _restore_cursor(self) -> None:
+        if self._cursor_hidden:
+            sys.stdout.write("\033[?25h")
+            sys.stdout.flush()
+            self._cursor_hidden = False
+
+    def write(self, delta: str) -> None:
+        if not delta:
+            return
+        self._buf += delta
+        if not is_tty():
+            return
+        now = time.monotonic()
+        if (
+            self._started
+            and self._min_interval > 0
+            and (now - self._last_render_at) < self._min_interval
+        ):
+            return
+        rendered = render_light_card(self._buf, parse_forks=self._parse_forks, streaming=True)
+        new_lines = self._to_frame_lines(rendered)
+        if not new_lines:
+            return
         if not self._started:
             self._spinner.stop()
+            sys.stdout.write("\033[?25l")
+            self._cursor_hidden = True
             self._started = True
-            if self._leading_blank:
-                sys.stdout.write("\n")
-                self._lines_emitted = 1
-        # Strip stray markdown `**` across chunk boundaries without buffering lines
-        text = ("*" + delta) if self._pending_star else delta
-        self._pending_star = text.endswith("*") and not text.endswith("**")
-        if self._pending_star:
-            text = text[:-1]
-        text = text.replace("**", "")
-        if not text:
-            return
-        r, g, b = SUBTEXT0
-        out_parts: list[str] = []
-        for ch in text:
-            if ch == "\r":
-                continue
-            if ch == "\n":
-                out_parts.append("\n")
-                self._lines_emitted += 1
-                self._col = 0
-                continue
-            if self._col == 0:
-                out_parts.append("  ")
-                self._col = 2
-            cw = char_width(ch)
-            if self._col + cw > max_col and self._col > 2:
-                out_parts.append("\n  ")
-                self._lines_emitted += 1
-                self._col = 2
-            out_parts.append(ch)
-            self._col += cw
-        if out_parts:
-            sys.stdout.write(f"\033[38;2;{r};{g};{b}m{''.join(out_parts)}\033[0m")
-            sys.stdout.flush()
+        self._paint_diff(new_lines)
+        self._last_render_at = now
+
+    def finish(self, final_text: str | None = None) -> None:
+        """Paint the final card (removes live caret, restores terminal cursor)."""
+        text = self._buf if final_text is None else final_text
+        rendered = render_light_card(text, parse_forks=self._parse_forks, streaming=False)
+        self.finish_rendered(rendered)
 
     def finish_rendered(self, rendered: str) -> None:
-        """Replace the raw live stream preview in-place with the fully styled card."""
+        """Finalize output with a pre-rendered card using the same LCP diff."""
         self._spinner.stop()
         self._finalized = True
-        prefix = "\n" if self._leading_blank else ""
-        if not is_tty() or not self._started:
+        if not is_tty():
+            prefix = "\n" if self._leading_blank else ""
             sys.stdout.write(f"{prefix}{rendered}\n")
             sys.stdout.flush()
             return
-        term_rows = shutil.get_terminal_size((66, 28)).lines
-        if self._lines_emitted < max(4, term_rows - 1):
-            move_up = f"\033[{self._lines_emitted}A" if self._lines_emitted > 0 else ""
-            sys.stdout.write(f"{move_up}\r\033[J{prefix}{rendered}\n")
-            sys.stdout.flush()
-        else:
-            trail = "\n" if self._col > 0 else ""
-            sys.stdout.write(f"{trail}\n{rendered}\n")
-            sys.stdout.flush()
+        new_lines = self._to_frame_lines(rendered)
+        if new_lines:
+            self._paint_diff(new_lines)
+        self._restore_cursor()
 
     @property
     def streamed(self) -> bool:
@@ -596,10 +737,9 @@ class LiveStreamPrinter:
 
     def __exit__(self, *args: Any) -> None:
         self._spinner.stop()
-        if self._started and not self._finalized:
-            if self._pending_star:
-                sys.stdout.write("*")
-                self._pending_star = False
-            if self._col > 0:
-                sys.stdout.write("\n")
-            sys.stdout.flush()
+        if not self._finalized and self._started and is_tty() and self._buf:
+            rendered = render_light_card(self._buf, parse_forks=self._parse_forks, streaming=False)
+            new_lines = self._to_frame_lines(rendered)
+            if new_lines:
+                self._paint_diff(new_lines)
+        self._restore_cursor()
