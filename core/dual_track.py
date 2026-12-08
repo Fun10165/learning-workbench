@@ -345,9 +345,9 @@ def _cmd_capture(args: argparse.Namespace) -> int:
                 light_session.close()
                 _enter_heavy(slug, mode="understand", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
                 return 0
-            if low in {"t", "e2", "task"}:
+            if low in {"t", "e2", "a", "agile", "task"}:
                 light_session.close()
-                _enter_heavy(slug, mode="task", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
+                _enter_heavy(slug, mode="agile", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
                 return 0
             if low in {"x", "e3", "probe", "quiz"}:
                 light_session.close()
@@ -470,9 +470,9 @@ def _build_heavy_enter_prompt(
         f"{term}`）**：我听懂了但反复追问、容易混淆或需要巩固的一组点 → **把 2–4 个有内在逻辑关系的点串成 1 张串联卡**"
         "（用 `mindmap` 树内 `{{c1::...}}` 挖空，或用多空 `fill` 串成 1 条因果链，减少复习负担）。\n"
         "- **主动提议时机**（满足任一条就在当轮回复末尾附 3–5 行 `【候选复习卡】`，否则保持安静）：\n"
-        "  ① 微任务归因结束或自测熔断补丁讲完；\n"
+        "  ① 刚完成一版模型迭代（如 v0→v1）或自测熔断补丁讲完；\n"
         "  ② 我说「懂了 / 清楚了 / 先到这 / 差不多了」或准备更新 `state.md` 收尾前；\n"
-        "  ③ 深入追问满 3 轮或刚完成一轮核心纠偏（v0→v1）且本轮会话还没提议过制卡。\n"
+        "  ③ 深入追问满 3 轮或刚定位出明确的真实盲区，且本轮会话还没提议过制卡。\n"
         "- **提议格式**：每条 1 行标清 `[P0·原子]` 或 `[P1·串联]`（写清串起哪几个点），末尾只附一句："
         "「回复『制』全做、『只要P0』只做硬卡点、回编号挑选，或直接继续追问忽略。」\n"
         f"- **我点头后同会话直出**：先读 `{rigorous_skill}` 保持正面极简（P0 题干 ≤ 65 字；P1 导图卡 `type:\"mindmap\", answer:\"\"` 且节点内含 `{{{{c1::...}}}}`，`extra` 标 `\"priority\":\"p1\",\"tier\":\"fuzzy\",\"role\":\"consolidation\"`），"
@@ -481,37 +481,41 @@ def _build_heavy_enter_prompt(
         f"`{py_exe} {dual_track_py} cards {resolved_slug} --from-json cards-draft.json -y` 自动按 P0/P1 分流推入 Anki 或收件箱。"
     )
 
-    if mode == "task":
-        mode_label = "真实微任务实操"
+    normalized_mode = "agile" if mode == "task" else mode
+    if normalized_mode == "agile":
+        mode_label = "敏捷迭代 v0→vN（反例共同建构）"
         prompt = (
-            f"我进入「{term}」的重线【真实微任务模式】。"
-            f"请先阅读 `{guided_skill}`。{files_hint}"
+            f"我进入「{term}」的重线【敏捷学习模式（v0 → vN 反例共同建构）】。"
+            f"请务必先阅读 `{guided_skill}`，按其中的「模式二：敏捷学习」、总契约、术语定义契约、假设与取舍契约与写作纪律来推进。"
+            f"{files_hint}"
             f"{style_guard}"
-            "先用 1–2 句自然确认本次停留的层次（使用 / 设计 / 实现；不跨层塞无关底层细节），"
-            "然后直接给 1 个匹配本层的 10–15 分钟真实小任务，过程中只在我卡住时当副驾解答，不做连环考题轰炸；"
-            "完成后一起快速盘点哪些用通了（useful）、哪些卡住了（blocks）、哪些还不熟（fuzzy）。"
+            "节奏参考真实例子驱动的逐步建构：如果我关心的层次（怎么用 / 怎么设计 / 怎么实现）还不明确，先只问 1 个最关键的澄清问题；"
+            "明确后先给出几十行最原始、故意粗糙的 `v0`（只讲核心主干 + 1 个真实日常例子 + 末尾标出能戳破 `v0` 的内在矛盾）；"
+            "从 `v1+` 起优先用反例驱动共同建构——先不剧透新模型，只抛 5–10 行具体代码或场景和 2 个直击旧模型破裂点的问题（附轻量提示，允许我用大白话或伪代码想），"
+            "等我思考后再做诚实反谄媚对照（对的精准对应正式概念或替代路线，差的直指漏洞），随后再落盘完整新版。"
+            "另外「单次讲解」和「敏捷学习」两种模式共存，过程中如果我觉得某块太简单想跳过迭代，随时可以切到单次讲解直接讲透。"
             f"{card_protocol}"
         )
-    elif mode == "probe":
-        mode_label = "自适应自测（遇阻即停）"
+    elif normalized_mode == "probe":
+        mode_label = "苏格拉底自测（遇阻即停）"
         prompt = (
             f"我进入「{term}」的重线【自测模式】。"
-            f"请先阅读 `{guided_skill}` 和 `{socratic_skill}`。{files_hint}"
+            f"请先阅读 `{socratic_skill}`（负责目标水位上限、诊断节奏与遇阻熔断）和 `{guided_skill}`（负责补讲时的定义严谨与正常表达）。{files_hint}"
             f"{style_guard}"
-            "请严格留在我当前关心的层次，从本层最基础的 1 道具体问题开始，问完停下等我答；"
+            "请先确认我这次想达到的水位上限并留在我当前关心的层次，从本层最基础的 1 道具体问题开始，问完停下等我答；"
             "只要我连续 1–2 题卡壳或说停，立刻中止升级追问，当场用 2–3 句正常话补清原理。"
             f"{card_protocol}"
         )
     else:
-        mode_label = "概念讲清（guided-concept-learning）"
+        mode_label = "直接讲清（guided-concept-learning 模式一）"
         prompt = (
-            f"我进入「{term}」的重线讲解。"
-            f"请务必先阅读 `{guided_skill}`，严格遵守其中的总契约、术语定义契约、假设与取舍契约与写作纪律（以及单次讲解 / 敏捷学习模式）。"
+            f"我进入「{term}」的重线【单次讲解模式】。"
+            f"请务必先阅读 `{guided_skill}`，严格遵守其中的「模式一：单次讲解」、总契约、术语定义契约、假设与取舍契约与写作纪律。"
             f"{files_hint}"
             f"{style_guard}"
             "若轻线里的方向已经明确，直接顺着往下讲清核心动机、一个贯穿始终的具体日常例子、精确定义与判定规则，以及哪些是问题逼出的必要设计、哪些是可以别选的假设与边界（不考题轰炸，不擅自下钻无关底层细节）；"
             "若我真正关心的层次（怎么用 / 怎么设计 / 怎么实现）还不明确，先只问 1 个最关键的澄清问题再展开；"
-            "如果我后续想继续深挖到 v1+，优先用反例驱动共同建构：先抛旧模型的具体破裂场景，让我用大白话试着修，再诚实指出对错与漏掉的依赖。"
+            "另外「单次讲解」和「敏捷学习」两种模式共存，过程中如果我感到困惑、想更具体更有动机地沿反例一步步建起模型，随时可以切到敏捷学习 `v0 → vN`。"
             f"{card_protocol}"
         )
     return mode_label, prompt
@@ -1341,9 +1345,9 @@ def main() -> int:
     pe.add_argument("slug")
     pe.add_argument(
         "--mode",
-        choices=["understand", "task", "probe"],
+        choices=["understand", "agile", "task", "probe"],
         default="understand",
-        help="understand (default L1, no quiz) | task (Use Mode micro-task) | probe (circuit-broken quiz)",
+        help="understand (direct explain) | agile (v0->vN counterexample co-construction; alias: task) | probe (socratic quiz)",
     )
     pe.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
     pe.set_defaults(func=_cmd_enter)
@@ -1465,7 +1469,7 @@ def main() -> int:
     pmn_pull.add_argument("--page", type=int, default=None, help="1-based PDF page number")
     pmn_pull.add_argument(
         "--enter",
-        choices=["understand", "task", "probe"],
+        choices=["understand", "agile", "task", "probe"],
         default=None,
         help="Immediately drop into interactive Heavy Track after pulling",
     )

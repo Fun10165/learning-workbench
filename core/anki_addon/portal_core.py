@@ -173,9 +173,9 @@ def build_launch_prompt(
             "顺带说清这里是被问题逼出的必要做法，还是有替代方案的设计选择。"
         )
     return (
-        f"我从 Anki 卡片 #{card_id}（「{q_snip}」）跳回主题「{topic_name}」的实操模式。"
+        f"我从 Anki 卡片 #{card_id}（「{q_snip}」）跳回主题「{topic_name}」的敏捷深挖模式。"
         f"请先阅读 `{guided_skill}` 及本目录的 README.md / dossier.md / state.md。"
-        "请直接给 1 个 10–15 分钟、匹配当前层次的真实小任务，完成后帮我更新 state.md 的 useful / blocks / fuzzy。"
+        "针对这张卡对应的盲区，先抛 1 个具体的破裂场景或边界反例让我用大白话推演，再对照完整机制修补模型并更新 state.md（觉得简单时也可随时切回直接讲清）。"
     )
 
 
@@ -331,9 +331,9 @@ def handle_dtp_command(
         return {"handled": True, "toast": f"已静默入重线池：{term}"}
 
     if action == "launch":
-        mode = str(payload.get("mode") or "task")
-        if mode not in {"task", "understand", "leech"}:
-            mode = "task"
+        mode = str(payload.get("mode") or "agile")
+        if mode not in {"agile", "task", "understand", "leech"}:
+            mode = "agile"
         topic_repo = str(payload.get("topic_repo") or "")
         topic_dir = resolve_topic_dir(topic_repo, learn_dir=base_learn) or base_learn
         topic_dir.mkdir(parents=True, exist_ok=True)

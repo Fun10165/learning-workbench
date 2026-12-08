@@ -469,7 +469,7 @@ def render_light_card(
 
     if subfork_items:
         sub_colors = {"a": SKY, "b": LAVENDER}
-        sub_lines = [fg(SUBTEXT0, "继续浅追（再深建议敲 e 讲清 / t 实操进重线）")]
+        sub_lines = [fg(SUBTEXT0, "继续浅追（再深建议敲 e 讲清 / t 迭代进重线）")]
         for item_idx, (key, text) in enumerate(subfork_items):
             is_last_sub = item_idx == len(subfork_items) - 1
             c = sub_colors.get(key, LAVENDER)
@@ -575,7 +575,7 @@ def render_footer(
         [
             f"{keycap('1-3')}{fg(SUBTEXT0, '分支')}",
             f"{keycap('e')}{fg(SUBTEXT0, '讲清')}",
-            f"{keycap('t')}{fg(SUBTEXT0, '实操')}",
+            f"{keycap('t')}{fg(SUBTEXT0, '迭代')}",
             f"{keycap('x')}{fg(SUBTEXT0, '自测')}",
             f"{keycap('v')}{fg(SUBTEXT0, '看资料')}",
             f"{keycap('q')}{fg(SUBTEXT0, '关')}",

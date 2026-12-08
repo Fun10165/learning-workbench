@@ -191,17 +191,23 @@ def test_heavy_enter_prompt_includes_light_log_when_present(tmp_path: Path) -> N
 
     # All Heavy Track modes load hand-written guided-concept-learning (never layered-use-learning)
     # and include silent P0/P1 tracking, proactive checkpoints, and in-session card commands
-    for mode in ("understand", "task", "probe"):
+    for mode in ("understand", "agile", "task", "probe"):
         _, mp = dual_track._build_heavy_enter_prompt("对偶空间", sdir, mode=mode, slug="dual-space")
         assert "guided-concept-learning/SKILL.md" in mp
         assert "layered-use-learning" not in mp
         assert "本层给你的抽象契约" not in mp
+        assert "Use Mode" not in mp
         assert "信息密度要合适" in mp
         assert "【候选复习卡】" in mp
         assert "Dual-Track::巩固::对偶空间" in mp
         assert "validate-cards cards-draft.json --slug dual-space" in mp
         assert "cards dual-space --from-json cards-draft.json -y" in mp
         assert "mindmap" in mp
+    _, agile_prompt = dual_track._build_heavy_enter_prompt("对偶空间", sdir, mode="agile", slug="dual-space")
+    assert "反例驱动共同建构" in agile_prompt
+    assert "随时可以切到单次讲解" in agile_prompt
+    _, direct_prompt = dual_track._build_heavy_enter_prompt("对偶空间", sdir, mode="understand", slug="dual-space")
+    assert "随时可以切到敏捷学习" in direct_prompt
 
     light_img_prompt = prompts.build_light_initial_prompt(
         "截图测试",

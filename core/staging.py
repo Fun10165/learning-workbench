@@ -652,7 +652,7 @@ def promote_to_learn_repo(
             "- fuzzy: (半生不熟需串联巩固的点，对应 P1 导图/链式卡)\n"
             "- drill_down_hooks: (已屏蔽但未来可能需下钻的入口)\n\n"
             "## Next Cycle\n"
-            "- Action: 在重线澄清目标层与边界后进入首轮讲解或微任务\n"
+            "- Action: 在重线澄清目标层与边界后进入单次讲解或敏捷迭代 v0\n"
             "- Revisit: (待定)\n",
             encoding="utf-8",
         )
