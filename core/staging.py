@@ -404,18 +404,87 @@ def _scan_learn_repos(
     return matches[:5]
 
 
+DEFAULT_AGY_SUMMARIES_DB = (
+    Path.home() / ".gemini" / "antigravity-cli" / "conversation_summaries.db"
+)
+
+
+def _search_local_sessions(
+    term: str, *, summaries_db: Path | None = None, limit: int = 2
+) -> list[dict[str, str]]:
+    """Fast (<15ms) read-only FTS5 lookup over local `agy` conversation summaries."""
+    clean = term.strip()
+    if len(clean) < 2:
+        return []
+    if summaries_db is None:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return []
+        env_db = os.environ.get("AGY_CONVERSATION_SUMMARIES_DB")
+        db_path = Path(env_db).expanduser() if env_db else DEFAULT_AGY_SUMMARIES_DB
+    else:
+        db_path = Path(summaries_db).expanduser()
+    if not db_path.is_file():
+        return []
+
+    fts_query = '"' + clean.replace('"', '""') + '"'
+    results: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    try:
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=0.2)
+        try:
+            rows = conn.execute(
+                """
+                SELECT f.conversation_id, s.title,
+                       snippet(conversations_fts, 14, '', '', '…', 20) AS snip
+                FROM conversations_fts f
+                JOIN conversation_summaries s ON s.conversation_id = f.conversation_id
+                WHERE conversations_fts MATCH ?
+                  AND COALESCE(s.title, '') != ''
+                  AND COALESCE(s.agent_name, '') != 'light-track'
+                ORDER BY bm25(conversations_fts)
+                LIMIT ?
+                """,
+                (fts_query, limit * 3),
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+
+    for conv_id, title, snip in rows:
+        cid = str(conv_id or "")
+        if not cid or cid in seen_ids:
+            continue
+        clean_snip = re.sub(r"\s+", " ", str(snip or "")).strip()
+        if not clean_snip:
+            continue
+        seen_ids.add(cid)
+        results.append(
+            {
+                "conversation_id": cid,
+                "title": str(title).strip()[:60],
+                "snippet": clean_snip[:160],
+            }
+        )
+        if len(results) >= limit:
+            break
+    return results
+
+
 def run_h1_local_retrieval(
     term: str,
     staging_dir: Path | str,
     *,
     learn_dir: Path | None = None,
     library_db: Path | None = None,
+    summaries_db: Path | None = None,
 ) -> dict[str, Any]:
-    """Deterministic local retrieval across `~/books_md/library.db` and `~/learn/`."""
+    """Deterministic local retrieval across `~/books_md/library.db`, `~/learn/`, and local sessions."""
     sdir = Path(staging_dir)
     sdir.mkdir(parents=True, exist_ok=True)
     book_hits = _search_local_book_library(term, library_db=library_db, limit=5)
     repo_hits = _scan_learn_repos(term, learn_dir=learn_dir)
+    session_hits = _search_local_sessions(term, summaries_db=summaries_db, limit=2)
     unparsed_books: list[dict[str, Any]] = []
     try:
         import source_acquire
@@ -431,6 +500,7 @@ def run_h1_local_retrieval(
         "book_hits": book_hits,
         "unparsed_local_books": unparsed_books,
         "learn_repos": repo_hits,
+        "session_hits": session_hits,
     }
     (sdir / "sources.json").write_text(
         json.dumps(sources, ensure_ascii=False, indent=2), encoding="utf-8"

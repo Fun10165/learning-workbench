@@ -274,3 +274,98 @@ def test_live_stream_printer_followup_and_small_viewport(monkeypatch: Any) -> No
     expected = [""] + ui.render_light_card(reply, parse_forks=False, streaming=False).splitlines()
     assert final_screen == expected
     assert "继续浅追" in "\n".join(ui.strip_ansi(r) for r in final_screen)
+
+
+def test_light_session_reports_search_web_tool_status(tmp_path: Path, monkeypatch: Any) -> None:
+    tool_script = tmp_path / "fake_agy_tool.py"
+    tool_script.write_text(
+        """
+import json, sys
+for raw in sys.stdin:
+    if not raw.strip():
+        continue
+    print(json.dumps({"event": "init", "conversation_id": "conv-web"}), flush=True)
+    print(json.dumps({
+        "event": "step_update",
+        "step_update": {
+            "step_type": "tool",
+            "state": "ACTIVE",
+            "tool_name": "search_web",
+            "tool_info": {"parameters": {"query": "2026年诺贝尔物理学奖"}},
+        },
+    }), flush=True)
+    print(json.dumps({
+        "event": "step_update",
+        "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "search_web"},
+    }), flush=True)
+    print(json.dumps({
+        "event": "step_update",
+        "step_update": {"step_type": "agent_response", "text_delta": "本质：查证完成"},
+    }), flush=True)
+    print(json.dumps({
+        "event": "result",
+        "result": {"conversation_id": "conv-web", "status": "SUCCESS", "response": "本质：查证完成"},
+    }), flush=True)
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        agy_warm,
+        "build_stream_cmd",
+        lambda _model, **_kw: [sys.executable, "-u", str(tool_script)],
+    )
+    statuses: list[str] = []
+    with agy_runner.LightSession(socket_path=tmp_path / "absent.sock") as sess:
+        res = sess.send_turn("test", on_status=statuses.append)
+    assert res["response"] == "本质：查证完成"
+    assert statuses == ["联网查证：2026年诺贝尔物理学奖", "整理查证结果…"]
+
+
+def test_h1_local_session_fts_filters_light_track_and_formats_prompt(tmp_path: Path) -> None:
+    import sqlite3
+    import prompts
+    import staging
+
+    db = tmp_path / "summaries.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, agent_name TEXT)"
+    )
+    conn.execute(
+        """
+        CREATE VIRTUAL TABLE conversations_fts USING fts5(
+            conversation_id UNINDEXED, c1 UNINDEXED, c2 UNINDEXED, c3 UNINDEXED,
+            c4 UNINDEXED, c5 UNINDEXED, c6 UNINDEXED, c7 UNINDEXED,
+            c8 UNINDEXED, c9 UNINDEXED, title, workspace, project, user_body, agent_body
+        )
+        """
+    )
+    # 1. Real substantive past session (should match)
+    conn.execute(
+        "INSERT INTO conversation_summaries VALUES ('c-real', 'DDoG Architecture Notes', '')"
+    )
+    conn.execute(
+        "INSERT INTO conversations_fts (conversation_id, title, agent_body) VALUES ('c-real', 'DDoG Architecture Notes', 'DDoG uses DAG of Goals with cross-entropy retirement.')"
+    )
+    # 2. Headless light-track capture with empty title (must be excluded)
+    conn.execute("INSERT INTO conversation_summaries VALUES ('c-light', '', 'light-track')")
+    conn.execute(
+        "INSERT INTO conversations_fts (conversation_id, title, agent_body) VALUES ('c-light', '', 'DDoG light track echo')"
+    )
+    conn.commit()
+    conn.close()
+
+    hits = staging._search_local_sessions("DDoG", summaries_db=db, limit=2)
+    assert len(hits) == 1
+    assert hits[0]["conversation_id"] == "c-real"
+    assert "DDoG" in hits[0]["snippet"]
+
+    p = prompts.build_light_initial_prompt(
+        "DDoG",
+        {"app": "Chrome", "title": "Docs"},
+        {"is_repeat": False},
+        {"book_hits": [], "learn_repos": [], "session_hits": hits},
+        "profile",
+    )
+    assert "【本地历史会话命中】" in p
+    assert "DDoG Architecture Notes" in p

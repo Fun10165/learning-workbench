@@ -156,6 +156,7 @@ class LightSession:
         *,
         on_delta: Callable[[str], None] | None = None,
         on_init: Callable[[str], None] | None = None,
+        on_status: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         """Send one prompt turn, stream deltas live, and return immediately on `result`."""
         use_warm = self._sock is not None or self._connect_warm()
@@ -167,7 +168,9 @@ class LightSession:
             try:
                 self._wfile.write(req + "\n")
                 self._wfile.flush()
-                return self._consume_stream(self._rfile, on_delta=on_delta, on_init=on_init)
+                return self._consume_stream(
+                    self._rfile, on_delta=on_delta, on_init=on_init, on_status=on_status
+                )
             except (BrokenPipeError, ConnectionResetError, OSError):
                 self._close_socket()
                 # Fall back seamlessly to direct stream-json process if daemon dropped
@@ -182,7 +185,9 @@ class LightSession:
         )
         proc.stdin.write(payload + "\n")
         proc.stdin.flush()
-        return self._consume_stream(proc.stdout, on_delta=on_delta, on_init=on_init)
+        return self._consume_stream(
+            proc.stdout, on_delta=on_delta, on_init=on_init, on_status=on_status
+        )
 
     def _consume_stream(
         self,
@@ -190,6 +195,7 @@ class LightSession:
         *,
         on_delta: Callable[[str], None] | None,
         on_init: Callable[[str], None] | None,
+        on_status: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         chunks: list[str] = []
         final_result: dict[str, Any] = {}
@@ -210,11 +216,26 @@ class LightSession:
                     on_init(self.conversation_id)
             elif etype == "step_update":
                 su = event.get("step_update") or {}
-                if su.get("step_type") == "agent_response" and su.get("text_delta"):
+                step_type = su.get("step_type")
+                if step_type == "agent_response" and su.get("text_delta"):
                     delta = str(su["text_delta"])
                     chunks.append(delta)
                     if on_delta:
                         on_delta(delta)
+                elif step_type == "tool" and on_status:
+                    tool_name = str(su.get("tool_name") or "")
+                    state = str(su.get("state") or "")
+                    if tool_name == "search_web":
+                        if state == "ACTIVE":
+                            params = (su.get("tool_info") or {}).get("parameters") or {}
+                            query = str(params.get("query") or "").strip()
+                            if len(query) > 24:
+                                query = query[:23] + "…"
+                            on_status(f"联网查证：{query}" if query else "联网查证中…")
+                        elif state == "DONE":
+                            on_status("整理查证结果…")
+                    elif state == "ACTIVE" and tool_name:
+                        on_status(f"查证中 ({tool_name})…")
             elif etype == "result":
                 final_result = event.get("result") or {}
                 if final_result.get("conversation_id"):

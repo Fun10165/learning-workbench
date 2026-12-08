@@ -601,6 +601,9 @@ class Spinner:
         self._thread.start()
         return self
 
+    def set_label(self, label: str) -> None:
+        self._label = label
+
     def _run(self) -> None:
         idx = 0
         while not self._stop.is_set():
@@ -685,6 +688,11 @@ class LiveStreamPrinter:
             sys.stdout.write("\033[?25h")
             sys.stdout.flush()
             self._cursor_hidden = False
+
+    def set_status(self, label: str) -> None:
+        """Update the live spinner text (e.g., when optional `search_web` fires)."""
+        if not self._started:
+            self._spinner.set_label(label)
 
     def write(self, delta: str) -> None:
         if not delta:

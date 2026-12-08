@@ -25,7 +25,12 @@ def _format_sources_compact(sources: dict[str, Any]) -> str:
             lines.append(
                 f"- `{r['repo']}` (headings: {', '.join(r.get('headings', [])[:4])})"
             )
-    return "\n".join(lines) if lines else "（本地书库与 ~/learn/ 暂无直接命中）"
+    sessions = sources.get("session_hits") or []
+    if sessions:
+        lines.append("【本地历史会话命中】")
+        for s in sessions[:2]:
+            lines.append(f"- 《{s['title']}》: {s['snippet'][:140]}")
+    return "\n".join(lines) if lines else "（本地书库、~/learn/ 与历史会话暂无直接命中）"
 
 
 def _format_steering(events: list[dict[str, Any]]) -> str:
@@ -60,7 +65,7 @@ def build_light_initial_prompt(
 本地命中：
 {_format_sources_compact(sources)}
 
-请用约 200 中文字，严格按以下 6 行纯文本立即作答（每行 1 句、大白话、无 Markdown 符号、贴合所属学科，不调用工具）：
+请用约 200 中文字，严格按以下 6 行纯文本立即作答（每行 1 句、大白话、无 Markdown 符号、贴合所属学科；确信直接答，不确信最多搜 1 次 `search_web`，严禁多轮搜索）：
 本质：<1 句通俗准确的定义，说清它实际是什么、起什么作用>
 动机：<1 句在真实场景或该学科里，没有它会遇到什么具体问题>
 坐标：<1 句所属领域/层级与相邻核心概念；若上面命中本地书库或 ~/learn/ 仓库，标出书名页码或仓库名>
@@ -80,7 +85,7 @@ def build_light_followup_prompt(
     parent_ctx = f"\n前序上下文摘要：\n{parent_summary}\n" if parent_summary else ""
     return f"""用户追问或选了探索方向：{parent_ctx}{user_input}
 
-要求（纯文本，无 Markdown 加粗，不调用工具，不输出「已同步重线」等系统提示）：
+要求（纯文本，无 Markdown 加粗，不输出「已同步重线」等系统提示；确信直接答，不确信最多搜 1 次 `search_web`）：
 - 说大白话、平等交流，严格留在当前学科语境里，直接举 1 个真实具体的例子讲清「具体情境里会发生什么 → 怎么判断或一步步操作 → 代价与边界」。
 - 约 250–350 中文字，自然分段（不要套 `1. 2. 3.` 清单）。
 - 末尾空一行附 2 个简短浅追问（每条简短一句话），严格用下面两行格式收尾：

@@ -249,6 +249,7 @@ def _cmd_capture(args: argparse.Namespace) -> int:
                 initial_prompt,
                 on_delta=stream_ui.write,
                 on_init=_on_init,
+                on_status=stream_ui.set_status,
             )
             response_text = result.get("response", "")
             stream_ui.finish(response_text)
@@ -337,6 +338,7 @@ def _cmd_capture(args: argparse.Namespace) -> int:
                 followup = light_session.send_turn(
                     followup_prompt,
                     on_delta=followup_ui.write,
+                    on_status=followup_ui.set_status,
                 )
                 reply = followup.get("response", "")
                 followup_ui.finish(reply)
