@@ -290,3 +290,10 @@ def test_enter_heavy_always_starts_clean_session_and_resume_extracts_snapshot(
     _, agile_prompt = dual_track._build_heavy_enter_prompt("物理层编码", sdir, mode="agile")
     assert "原型期延迟式术语集中校准" in agile_prompt
     assert "领域标准术语" in agile_prompt
+
+    (sdir / "practice-log.md").write_text("## 2026-12-13 | 练习记录\n", encoding="utf-8")
+    dp_label, dp_prompt = dual_track._build_heavy_enter_prompt("物理层编码", sdir, mode="practice")
+    assert "刻意练习" in dp_label
+    assert "deliberate-practice" in dp_prompt
+    assert "practice-log.md" in dp_prompt
+    assert "严禁代工" in dp_prompt

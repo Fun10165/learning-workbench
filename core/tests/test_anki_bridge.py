@@ -384,8 +384,14 @@ def test_load_topic_context_and_prompt_include_calibrated_terms(tmp_path: Path) 
         "- terms: 改变时钟->位同步; 连续k个平->游程长度; 翻转->电平跳变\n",
         encoding="utf-8",
     )
+    (topic_dir / "practice-log.md").write_text(
+        "## 2026-12-13 | tcache-safe-linking | 轨道 B | 提示消耗：L1 | 独立完成：是\n"
+        "- **错过的关键线索**：unaligned tcache chunk detected 指向跨页 pos >> 12\n",
+        encoding="utf-8",
+    )
     ctx = anki_bridge.load_topic_context(topic_dir, slug="computer-networks", learn_dir=learn_dir)
     assert "游程长度" in ctx["terms"]
+    assert "unaligned tcache chunk" in ctx["practice_log"]
 
     prompt = anki_bridge.build_agentic_card_prompt(
         ctx,
@@ -395,6 +401,7 @@ def test_load_topic_context_and_prompt_include_calibrated_terms(tmp_path: Path) 
     )
     assert "游程长度" in prompt
     assert "自然说法 ↔ 领域标准术语" in prompt
+    assert "practice-log.md" in prompt
 
 
 

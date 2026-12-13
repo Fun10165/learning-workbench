@@ -114,6 +114,11 @@ def load_topic_context(
         if (resolved / "state.md").is_file()
         else ""
     )
+    practice_log = (
+        (resolved / "practice-log.md").read_text(encoding="utf-8", errors="ignore").strip()[-2500:]
+        if (resolved / "practice-log.md").is_file()
+        else ""
+    )
     draft_md = ""
     for fname in ("README.md", "dossier.md", "v0-draft.md"):
         fpath = resolved / fname
@@ -158,6 +163,7 @@ def load_topic_context(
         "blocks": _extract_state_section(state_md, "blocks"),
         "fuzzy": _extract_state_section(state_md, "fuzzy"),
         "terms": _extract_state_section(state_md, "terms"),
+        "practice_log": practice_log,
         "layer": _extract_state_section(state_md, "layer"),
         "draft_md": draft_md[:8000],
         "git_log": git_log,
@@ -354,14 +360,19 @@ def build_agentic_card_prompt(
         if ctx.get("terms")
         else ""
     )
+    practice_hint = (
+        f"\n   - **本主题已有刻意练习复盘 `{topic_dir}/practice-log.md`**（优先抽取其中错过的异常线索、遗忘前提与反转边界制成 P0 线索卡/原子卡；纯操作手感步骤不要硬制卡）。"
+        if ctx.get("practice_log")
+        else ""
+    )
     return (
         f"你是用户的「分级痛点与串联制卡 Agent」。请为主题「{ctx['term']}」（目录：`{topic_dir}`）"
         f"创作 **1 到 {max_cards} 张**分级 Anki 卡片，并**直接写入文件** `{draft_path}`。\n\n"
         "工作步骤（必须用工具完成，不要只把 JSON 印在对话里）：\n"
-        f"1. **先读规程与一手笔记**：先阅读 `{rigorous_skill}` 中的七大原则（重点：Context Independence、Minimum Information、Cloze Preference、Choice 质量），再读取 `{topic_dir}/state.md`、`{topic_dir}/README.md`（或 `dossier.md` / `light-log.md`）与 `git log --oneline -n 15`。\n"
+        f"1. **先读规程与一手笔记**：先阅读 `{rigorous_skill}` 中的七大原则（重点：Context Independence、Minimum Information、Cloze Preference、Choice 质量），再读取 `{topic_dir}/state.md`、`{topic_dir}/README.md`（或 `dossier.md` / `light-log.md` / `practice-log.md`）与 `git log --oneline -n 15`。\n"
         "2. **两档分级制卡（含原型期术语校准，避免只收彻底遗忘的点，同时不爆牌组负担）**：\n"
         "   - **P0 硬卡点与关键术语辨析（`blocks` / 易混 `terms` → 自动路由到主牌组 `Dual-Track::<主题>`）**：\n"
-        "     - 适用：真实卡壳、直觉猜错、核心前提记混的高价值盲区，以及原型讨论中会造成实质歧义的关键术语辨析（如「改晶振频率 vs 位同步相位校准」）。\n"
+        f"     - 适用：真实卡壳、直觉猜错、核心前提记混的高价值盲区，以及原型讨论中会造成实质歧义的关键术语辨析（如「改晶振频率 vs 位同步相位校准」）。{practice_hint}\n"
         "     - 形式：一卡一判断，默认极简 `qa` 或单空 `fill`；`question` 与每个 `variant` 理想 20–42 字（硬上限 ≤ 65 字），`qa` 的 `answer` ≤ 75 字；严禁往正面塞括号解释或长段背景（展开原理解析放 `notes`）。\n"
         "     - 字段：`extra` 中写 `\"priority\": \"p0\", \"tier\": \"block\", \"role\": \"pain_point\"`（术语辨析可写 `\"role\": \"terminology\"`），`qa`/`choice` 附 1–2 个换角度 `variants`。\n"
         "   - **P1 半生不熟·串联巩固与标准术语集群（`fuzzy` / `terms` → 自动路由到低负荷牌组 `Dual-Track::巩固::<主题>`）**：\n"
