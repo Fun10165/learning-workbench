@@ -478,9 +478,19 @@ def _build_heavy_enter_prompt(
             "先读取本目录的 `v0-draft.md`、`sources.json` 和 `steering.jsonl`（若已读过直接复用）。"
             f"{image_hint}{mn_hint}{light_log_hint}{practice_log_hint}{extra_ctx}"
         )
-    else:
+    elif (sdir / "README.md").is_file():
+        files_hint = (
+            "本目录为已有主题笔记仓，请先读取 `README.md`（及 `state.md` 若存在）掌握当前模型版本与既有缺口。"
+            f"{image_hint}{mn_hint}{light_log_hint}{practice_log_hint}{extra_ctx}"
+        )
+    elif (sdir / "sources.json").is_file():
         files_hint = (
             "重线资料尚在搜集中，请先读取本目录的 `sources.json` 和 `steering.jsonl`。"
+            f"{image_hint}{mn_hint}{light_log_hint}{practice_log_hint}{extra_ctx}"
+        )
+    else:
+        files_hint = (
+            "本目录为独立练习工作区，按需查看当前目录下的已有文件或源码即可。"
             f"{image_hint}{mn_hint}{light_log_hint}{practice_log_hint}{extra_ctx}"
         )
 
