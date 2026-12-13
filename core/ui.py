@@ -577,7 +577,6 @@ def render_footer(
             f"{keycap('e')}{fg(SUBTEXT0, '讲清')}",
             f"{keycap('t')}{fg(SUBTEXT0, '迭代')}",
             f"{keycap('x')}{fg(SUBTEXT0, '自测')}",
-            f"{keycap('d')}{fg(SUBTEXT0, '练手')}",
             f"{keycap('v')}{fg(SUBTEXT0, '看资料')}",
             f"{keycap('q')}{fg(SUBTEXT0, '关')}",
         ]

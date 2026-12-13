@@ -13,11 +13,10 @@
 
 1. **零打断轻线速答（`右⌘+L` 划词 / `右⌘+K` 手输 / `右⌘+J` 框选截图）**：秒开 Kitty/Ghostty 浮窗，流式输出约 200 字的「本质 / 动机 / 坐标」与 3 条可一键点选的浅追问；预热池 `agy-warm` 消除约 6 秒 CLI 冷启动，空闲零 token 消耗。
 2. **后台并行搜一手资料（H1 本地检索 + H2 后台备料）**：轻线还没关，后台已经把相关论文、文档或本地书库命中整理进 `~/learn/_staging/<slug>/dossier.md`，不写低质量代写草稿。
-3. **弹窗内一键切换重线模式（完全遵守 `guided-concept-learning`、`socratic-tutor` 与 `deliberate-practice`）**：
+3. **弹窗内一键切换重线模式（完全遵守 `guided-concept-learning` 与 `socratic-tutor`）**：
    - `e`：**单次深度讲解**（先摸底前置知识，再按设计空间坐标与单主线例子讲透）
-   - `t`：**`v0 → vN` 敏捷迭代**（从零未动机概念的真 `v0` 起步，每版只解一个真矛盾，支持反例共同建构、苏格拉底反谄媚追问与原型期延迟式术语校准，随时 `promote <slug>` 晋升为独立 git 仓库 `~/learn/<slug>-notes`）
+   - `t`：**`v0 → vN` 敏捷迭代**（从零未动机概念的真 `v0` 起步，每版只解一个真矛盾，支持反例共同建构与苏格拉底反谄媚追问，随时 `promote <slug>` 晋升为独立 git 仓库 `~/learn/<slug>-notes`）
    - `x`：**苏格拉底自测**（抽象层锁定 + 遇阻熔断）
-   - `d`：**刻意练习**（面向考试、CTF 与前沿决策的双轨禁代工训练，L1/L2/L3 三级最小提示 + `practice-log.md` 复盘回流）
 4. **搁置主题跨天热启动**：`dual_track.py resume <主题>` 自动读取 `git log`、`README.md` 热启动骨架与未解缺口清单，几秒接回上次断点。
 5. **低负担分级 Anki 制卡**：P0 硬卡点生成原子 `qa` / `fill` 进 `Dual-Track::<主题>`，P1 半生不熟概念打包成 1 张树内挖空 `mindmap` 或因果链 `fill` 进 `Dual-Track::巩固::<主题>`；Anki 打开时经 AnkiConnect 直推，未打开时进本地 outbox，下次启动 Anki 由插件自动秒入库。
 
@@ -124,7 +123,6 @@ python3 scripts/install.py --apply --with-launchagents --light-model "$DUAL_TRAC
 - `e`：进入重线「单次深度讲解」
 - `t`：进入重线「`v0 → vN` 敏捷迭代」
 - `x`：进入重线「苏格拉底自测」
-- `d`：进入「双轨刻意练习（禁代工）」
 - 直接输入任意句子：自由追问并同步记录为重线纠偏提示
 
 ### 常用 CLI 命令
@@ -135,7 +133,6 @@ CLI=~/Developer/learning-workbench/core/dual_track.py
 
 $PY $CLI list                          # 查看暂存池与命中频次
 $PY $CLI enter <slug> --mode agile     # 从终端直接进某个主题的 v0→vN 敏捷迭代
-$PY $CLI practice <主题或目录>         # 进入双轨刻意练习（考试 / CTF 靶题目录 / 前沿决策）
 $PY $CLI resume <主题名>               # 跨天热启动已搁置的 ~/learn/<topic>-notes 笔记仓
 $PY $CLI promote <slug>                # 将暂存主题晋升为独立 git 仓 ~/learn/<slug>-notes
 $PY $CLI cards <slug>                  # 按 P0/P1 分级生成并推送/排队 Anki 复习卡

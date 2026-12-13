@@ -353,10 +353,6 @@ def _cmd_capture(args: argparse.Namespace) -> int:
                 light_session.close()
                 _enter_heavy(slug, mode="probe", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
                 return 0
-            if low in {"d", "dp", "practice"}:
-                light_session.close()
-                _enter_heavy(slug, mode="practice", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
-                return 0
 
             # Direct 1/2/3 horizontal branch, a/b vertical light follow-up, or free-form input
             if raw in forks:
@@ -424,7 +420,6 @@ def _build_heavy_enter_prompt(
     base_skills = skills_dir or (Path.home() / ".gemini" / "config" / "skills")
     guided_skill = base_skills / "guided-concept-learning" / "SKILL.md"
     socratic_skill = base_skills / "socratic-tutor" / "SKILL.md"
-    practice_skill = base_skills / "deliberate-practice" / "SKILL.md"
     rigorous_skill = base_skills / "rigorous-anki-card-authoring" / "SKILL.md"
 
     resolved_slug = slug or sdir.name
@@ -440,7 +435,6 @@ def _build_heavy_enter_prompt(
     capture_img_path = sdir / "capture.png"
     mn_source_path = sdir / "mn-source.json"
     refs_path = sdir / "screenpipe-refs.jsonl"
-    practice_log_path = sdir / "practice-log.md"
 
     image_hint = (
         "本目录包含用户框选的原始截图或手写笔记图 `capture.png`（如有 `mn-part-*.png` 一并查看），如尚未查看请先调用 `read_file` 看图；"
@@ -463,35 +457,20 @@ def _build_heavy_enter_prompt(
         if refs_path.is_file()
         else ""
     )
-    practice_log_hint = (
-        "本目录已有 `practice-log.md`（记录了过往刻意练习的卡点、错过的线索与延迟变式），请先读取衔接；"
-        if practice_log_path.is_file()
-        else ""
-    )
     if dossier_path.is_file():
         files_hint = (
             "后台已提前备好一手资料档案 `dossier.md`（以及 `sources.json` 和 `steering.jsonl`），"
-            f"请直接读取并复用已核验资料，无需重新慢搜。{image_hint}{mn_hint}{light_log_hint}{practice_log_hint}{extra_ctx}"
+            f"请直接读取并复用已核验资料，无需重新慢搜。{image_hint}{mn_hint}{light_log_hint}{extra_ctx}"
         )
     elif legacy_v0_path.is_file():
         files_hint = (
             "先读取本目录的 `v0-draft.md`、`sources.json` 和 `steering.jsonl`（若已读过直接复用）。"
-            f"{image_hint}{mn_hint}{light_log_hint}{practice_log_hint}{extra_ctx}"
-        )
-    elif (sdir / "README.md").is_file():
-        files_hint = (
-            "本目录为已有主题笔记仓，请先读取 `README.md`（及 `state.md` 若存在）掌握当前模型版本与既有缺口。"
-            f"{image_hint}{mn_hint}{light_log_hint}{practice_log_hint}{extra_ctx}"
-        )
-    elif (sdir / "sources.json").is_file():
-        files_hint = (
-            "重线资料尚在搜集中，请先读取本目录的 `sources.json` 和 `steering.jsonl`。"
-            f"{image_hint}{mn_hint}{light_log_hint}{practice_log_hint}{extra_ctx}"
+            f"{image_hint}{mn_hint}{light_log_hint}{extra_ctx}"
         )
     else:
         files_hint = (
-            "本目录为独立练习工作区，按需查看当前目录下的已有文件或源码即可。"
-            f"{image_hint}{mn_hint}{light_log_hint}{practice_log_hint}{extra_ctx}"
+            "重线资料尚在搜集中，请先读取本目录的 `sources.json` 和 `steering.jsonl`。"
+            f"{image_hint}{mn_hint}{light_log_hint}{extra_ctx}"
         )
 
     workbench_guard = (
@@ -531,16 +510,6 @@ def _build_heavy_enter_prompt(
             "确认水位上限与前置范围后，从本层最基础的 1 道具体问题开始，问完停下等我答。"
             f"{card_protocol}"
         )
-    elif normalized_mode == "practice":
-        mode_label = "刻意练习（双轨禁代工）"
-        prompt = (
-            f"我进入「{term}」的【刻意练习模式（`deliberate-practice`）】。"
-            f"请务必先阅读 `{practice_skill}`（全程严禁代工、遵循 L1/L2/L3 三级最小提示、客观环境优先做裁判，并按四路失败归因将 4 行复盘追加写入当前目录 `practice-log.md`）。"
-            f"{files_hint}"
-            "首轮先用 ≤ 6 行确认四件事（目标薄弱子技能、轨道 A 结构良好 / 轨道 B 结构不良与前沿、本地客观验证环境、专注时长），不要直接倾倒题海或代写解答；"
-            f"练习中暴露的机制盲区可随时切回 `{guided_skill}` 补讲，暴露的术语与线索触发缺口按下方协议沉淀为卡片。"
-            f"{card_protocol}"
-        )
     else:
         mode_label = "直接讲清（guided-concept-learning 模式一）"
         prompt = (
@@ -562,7 +531,6 @@ def _build_resume_enter_prompt(
     base_skills = skills_dir or (Path.home() / ".gemini" / "config" / "skills")
     guided_skill = base_skills / "guided-concept-learning" / "SKILL.md"
     socratic_skill = base_skills / "socratic-tutor" / "SKILL.md"
-    practice_skill = base_skills / "deliberate-practice" / "SKILL.md"
     rigorous_skill = base_skills / "rigorous-anki-card-authoring" / "SKILL.md"
 
     project_dir = Path(__file__).resolve().parent
@@ -627,36 +595,6 @@ def _enter_heavy(
         cwd=sdir,
         initial_prompt=prompt,
     )
-
-
-def _cmd_practice(args: argparse.Namespace) -> int:
-    raw_target = str(args.topic or "").strip()
-    try:
-        slug, topic_dir = anki_bridge.resolve_topic_source(raw_target, learn_dir=args.learn_dir)
-    except FileNotFoundError:
-        cap = staging.record_capture(raw_target, learn_dir=args.learn_dir)
-        slug = cap["slug"]
-        topic_dir = Path(cap["staging_dir"])
-
-    meta = (
-        json.loads((topic_dir / "meta.json").read_text(encoding="utf-8"))
-        if (topic_dir / "meta.json").is_file()
-        else {}
-    )
-    term = str(meta.get("term") or raw_target or slug)
-    mode_label, prompt = _build_heavy_enter_prompt(term, topic_dir, mode="practice", slug=slug)
-    if args.dry_run:
-        print(f"Target: {topic_dir}\nMode: {mode_label}\n\n{prompt}")
-        return 0
-    _touch_learning_session(slug, args.learn_dir, "enter_practice")
-    print(ui.fg(ui.GREEN, f"\n{ui.ICON_CHECK} 进入 {mode_label} → {topic_dir}", bold=True))
-    agy_runner.exec_interactive_agy(
-        conversation_id=None,
-        model=args.heavy_model,
-        cwd=topic_dir,
-        initial_prompt=prompt,
-    )
-    return 0
 
 
 def _cmd_resume(args: argparse.Namespace) -> int:
@@ -1475,28 +1413,19 @@ def main() -> int:
     pe.add_argument("slug")
     pe.add_argument(
         "--mode",
-        choices=["understand", "agile", "task", "probe", "practice"],
+        choices=["understand", "agile", "task", "probe"],
         default="understand",
-        help="understand (direct explain) | agile (v0->vN counterexample co-construction; alias: task) | probe (socratic quiz) | practice (no-crutch deliberate practice)",
+        help="understand (direct explain) | agile (v0->vN counterexample co-construction; alias: task) | probe (socratic quiz)",
     )
     pe.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
     pe.set_defaults(func=_cmd_enter)
-
-    pdp = sub.add_parser(
-        "practice",
-        help="Start no-crutch dual-track deliberate practice (exam / CTF / frontier) for a topic or directory",
-    )
-    pdp.add_argument("topic", help="Topic repo name, staged slug, local CTF/exercise dir, or new topic name")
-    pdp.add_argument("--dry-run", action="store_true", help="Print resolved practice prompt and exit")
-    pdp.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
-    pdp.set_defaults(func=_cmd_practice)
 
     pr = sub.add_parser(
         "resume",
         help="Cold-start hot-recovery for a dormant ~/learn/<topic> repo (git log + skeleton + state.md)",
     )
     pr.add_argument("topic", help="Topic repo name (e.g. formal-verification), slug, or directory path")
-    pr.add_argument("--mode", choices=["agile", "understand", "probe", "practice"], default="agile")
+    pr.add_argument("--mode", choices=["agile", "understand", "probe"], default="agile")
     pr.add_argument("--dry-run", action="store_true", help="Print deterministic hot-start snapshot and exit")
     pr.add_argument("--json", action="store_true", help="Output deterministic resume context JSON")
     pr.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
@@ -1619,7 +1548,7 @@ def main() -> int:
     pmn_pull.add_argument("--page", type=int, default=None, help="1-based PDF page number")
     pmn_pull.add_argument(
         "--enter",
-        choices=["understand", "agile", "task", "probe", "practice"],
+        choices=["understand", "agile", "task", "probe"],
         default=None,
         help="Immediately drop into interactive Heavy Track after pulling",
     )
