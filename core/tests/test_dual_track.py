@@ -290,3 +290,18 @@ def test_enter_heavy_always_starts_clean_session_and_resume_extracts_snapshot(
     _, agile_prompt = dual_track._build_heavy_enter_prompt("物理层编码", sdir, mode="agile")
     assert "原型期延迟式术语集中校准" in agile_prompt
     assert "领域标准术语" in agile_prompt
+
+    _, practice_prompt = dual_track._build_heavy_enter_prompt("虚拟内存", sdir, mode="practice", slug="vm")
+    assert "deliberate-practice/SKILL.md" in practice_prompt
+    assert "母题" in practice_prompt
+    assert "priority::p0_misconception" in practice_prompt
+
+    h2_prompt = prompts.build_heavy_h2_prompt(
+        term="虚拟内存",
+        context={"app": "Terminal"},
+        sources={"book_hits": [], "learn_repos": []},
+        steering_events=[],
+        profile="profile",
+        staging_dir=sdir,
+    )
+    assert "反直觉" not in h2_prompt

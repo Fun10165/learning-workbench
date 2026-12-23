@@ -237,4 +237,174 @@ def test_outbox_auto_imports_and_deduplicates(tmp_path: Path) -> None:
     assert res2["added"] == 0
     assert res2["skipped"] == 1
     assert res2["template_updated"] is False
+    assert res2["stray_files"] == []
+    assert res2["warnings"] == []
+
+    # Stray non-JSON files (e.g. .apkg) are reported cleanly without being deleted; dotfiles ignored
+    (pending / "stale-deck.apkg").write_bytes(b"PK\x03\x04")
+    (pending / ".DS_Store").write_bytes(b"\x00")
+    res3 = outbox_core.drain_outbox_into_collection(col, outbox_dir=outbox, template_dir=tdir)
+    assert res3["files"] == 0
+    assert res3["stray_files"] == ["stale-deck.apkg"]
+    assert len(res3["warnings"]) == 1
+    assert "stale-deck.apkg" in res3["warnings"][0]
+    assert (pending / "stale-deck.apkg").is_file()
+
+
+def test_source_backlink_read_open_and_security(tmp_path: Path) -> None:
+    learn_dir = tmp_path / "learn"
+    dl_dir = tmp_path / "downloads"
+    brain_dir = tmp_path / "brain"
+    unit_dir = learn_dir / "comp3003-exam" / "units" / "u01-test"
+    unit_dir.mkdir(parents=True)
+    dl_dir.mkdir(parents=True)
+    outside = tmp_path / "secret.md"
+    outside.write_text("TOP SECRET", encoding="utf-8")
+
+    lecture = unit_dir / "lecture.md"
+    lecture.write_text(
+        "# u01 讲稿\n\n## 基带编码\nAMI：比特 0 编 0，比特 1 交替 +1/-1。\n\n## 频带调制\n2ASK 控幅。\n",
+        encoding="utf-8",
+    )
+    pdf_file = dl_dir / "Chapter2-Physical Layer(1).pdf"
+    pdf_file.write_bytes(b"%PDF-1.4\n")
+
+    conv_id = "8ced8896-1062-4eff-9016-a8bc772834f8"
+    logs_dir = brain_dir / conv_id / ".system_generated" / "logs"
+    logs_dir.mkdir(parents=True)
+    (logs_dir / "transcript.jsonl").write_text(
+        json.dumps({"step_index": 3636, "type": "PLANNER_RESPONSE", "content": "short...", "truncated_fields": ["content"]}) + "\n",
+        encoding="utf-8",
+    )
+    (logs_dir / "transcript_full.jsonl").write_text(
+        json.dumps({"step_index": 3636, "type": "PLANNER_RESPONSE", "content": "完整原会话讲稿：2PSK 绝对相位翻转。"}) + "\n",
+        encoding="utf-8",
+    )
+
+    spawned: list[tuple[list[str], Path | None]] = []
+
+    def fake_spawn(cmd: list[str], cwd: Path | None) -> None:
+        spawned.append((cmd, cwd))
+
+    # 1. read_source from local lecture.md section
+    res1 = portal_core.handle_dtp_command(
+        'dtp:read_source:{"file":"comp3003-exam/units/u01-test/lecture.md","section":"基带编码"}',
+        learn_dir=learn_dir,
+        downloads_dir=dl_dir,
+        agy_brain_dir=brain_dir,
+        spawner=fake_spawn,
+    )
+    assert res1["handled"] is True
+    assert "__ankiPortalShowSource" in res1["js"]
+    assert "AMI：比特 0 编 0" in res1["text"]
+    assert "2ASK 控幅" not in res1["text"]
+
+    # 2. read_source fallback to agy session transcript_full.jsonl when file absent
+    res2 = portal_core.handle_dtp_command(
+        f'dtp:read_source:{{"session":"agy:{conv_id}#3636"}}',
+        learn_dir=learn_dir,
+        downloads_dir=dl_dir,
+        agy_brain_dir=brain_dir,
+        spawner=fake_spawn,
+    )
+    assert "完整原会话讲稿：2PSK" in res2["text"]
+
+    # 3. traversal guard blocks reading outside learn_dir and falls back to excerpt
+    res_block = portal_core.handle_dtp_command(
+        'dtp:read_source:{"file":"../secret.md","excerpt":"安全兜底摘录"}',
+        learn_dir=learn_dir,
+        downloads_dir=dl_dir,
+        agy_brain_dir=brain_dir,
+        spawner=fake_spawn,
+    )
+    assert "TOP SECRET" not in res_block["text"]
+    assert "安全兜底摘录" in res_block["text"]
+
+    # 4. open_source & open_pdf
+    res_open = portal_core.handle_dtp_command(
+        'dtp:open_source:{"file":"comp3003-exam/units/u01-test/lecture.md"}',
+        learn_dir=learn_dir,
+        spawner=fake_spawn,
+    )
+    assert res_open["handled"] is True
+    assert spawned[-1][0] == ["open", str(lecture.resolve())]
+
+    res_pdf = portal_core.handle_dtp_command(
+        'dtp:open_pdf:{"pdf":"Chapter2-Physical Layer(1).pdf","page":9}',
+        learn_dir=learn_dir,
+        downloads_dir=dl_dir,
+        spawner=fake_spawn,
+    )
+    assert res_pdf["handled"] is True
+    assert "第 9 页" in res_pdf["toast"]
+    assert any("Chapter2-Physical" in arg for arg in spawned[-1][0])
+
+    # 5. open_pdf rejects non-pdf & traversal
+    before = len(spawned)
+    portal_core.handle_dtp_command(
+        'dtp:open_pdf:{"pdf":"../secret.md"}',
+        learn_dir=learn_dir,
+        downloads_dir=dl_dir,
+        spawner=fake_spawn,
+    )
+    assert len(spawned) == before
+
+
+def test_desktop_log_attempt_and_append_note(tmp_path: Path) -> None:
+    learn_dir = tmp_path / "learn"
+
+    # 1. Silent fill attempt logging -> _anki_outbox/attempt_history.jsonl
+    res_att = portal_core.handle_dtp_command(
+        'dtp:log_attempt:{"card_id":101,"note_id":202,"code":"F-CH5-25a","kind":"fill",'
+        '"deck":"COMP3003","outcome":"wrong","confidence":"high",'
+        '"items":[{"user":"报文","expected":"FIN","status":"wrong"}]}',
+        learn_dir=learn_dir,
+    )
+    assert res_att["handled"] is True
+    assert "toast" not in res_att
+    assert "__ankiPortalShowAttempts" in res_att["js"]
+    assert len(res_att["attempts"]) == 1
+    log_path = Path(res_att["log_path"])
+    assert log_path.name == "attempt_history.jsonl"
+    rec = json.loads(log_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert rec["code"] == "F-CH5-25a"
+    assert rec["outcome"] == "wrong"
+    assert rec["items"][0]["user"] == "报文"
+
+    # 1b. read_attempts returns recorded entries & renders callback JS
+    res_read = portal_core.handle_dtp_command(
+        'dtp:read_attempts:{"code":"F-CH5-25a","card_id":101,"limit":5}',
+        learn_dir=learn_dir,
+    )
+    assert res_read["handled"] is True
+    assert "__ankiPortalShowAttempts" in res_read["js"]
+    assert len(res_read["attempts"]) == 1
+    assert res_read["attempts"][0]["outcome"] == "wrong"
+    assert len(portal_core.read_card_attempts("NON-EXISTENT", learn_dir=learn_dir)) == 0
+
+    # 2. format_mistake_note_append escapes HTML & appends cleanly
+    updated, plain = portal_core.format_mistake_note_append(
+        "原解析", "把 <FIN> 写成了报文", date_str="12-23"
+    )
+    assert plain == "[错因 12-23] 把 <FIN> 写成了报文"
+    assert updated == "原解析<br>[错因 12-23] 把 &lt;FIN&gt; 写成了报文"
+
+    # 3. append_note calls injected note_appender and returns refresh JS
+    captured: list[tuple[int, int, str]] = []
+
+    def fake_appender(note_id: int, card_id: int, text: str) -> dict[str, str]:
+        captured.append((note_id, card_id, text))
+        u, p = portal_core.format_mistake_note_append("原解析", text, date_str="12-23")
+        return {"notes": u, "appended": p}
+
+    res_note = portal_core.handle_dtp_command(
+        'dtp:append_note:{"note_id":202,"card_id":101,"text":"忘了第3次挥手是FIN"}',
+        learn_dir=learn_dir,
+        note_appender=fake_appender,
+    )
+    assert res_note["handled"] is True
+    assert captured == [(202, 101, "忘了第3次挥手是FIN")]
+    assert "__ankiPortalNoteAppended" in res_note["js"]
+    assert "[错因 12-23] 忘了第3次挥手是FIN" in res_note["notes"]
+
 

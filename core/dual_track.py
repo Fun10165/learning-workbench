@@ -353,6 +353,10 @@ def _cmd_capture(args: argparse.Namespace) -> int:
                 light_session.close()
                 _enter_heavy(slug, mode="probe", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
                 return 0
+            if low in {"d", "e4", "practice", "drill"}:
+                light_session.close()
+                _enter_heavy(slug, mode="practice", heavy_model=args.heavy_model, learn_dir=args.learn_dir)
+                return 0
 
             # Direct 1/2/3 horizontal branch, a/b vertical light follow-up, or free-form input
             if raw in forks:
@@ -396,15 +400,15 @@ def _build_card_protocol(
     rigorous_skill: Path,
 ) -> str:
     return (
-        "\n\n【后台静默追踪与自然断点主动提议制卡（workbench 编排层，无需等我提醒）】\n"
-        "- 对话过程中静默记录两档候选记忆点（不要在讲一半时打断），并同步把原型期集中校准出的标准术语写入 `state.md`（`- terms:` 字段）防丢：\n"
-        f"  1) P0 硬卡点（`blocks` → 主牌组 `Dual-Track::{term}`）：答错、直觉偏差、前提记混、明确遗忘的点，以及会引发推理歧义的关键术语辨析（如「改晶振频率 vs 位同步相位校准」「码元周期 vs 比特时间」）→ 极简原子 `qa`/单空 `fill`；\n"
-        f"  2) P1 半生不熟与术语集群（`fuzzy` / `terms` → 低负荷巩固牌组 `Dual-Track::巩固::{term}`）：摸底标「模糊」、反复追问的点，以及同阶段校准出的一组「直觉说法 ↔ 领域标准术语」→ 把 2–4 个有内在逻辑关系的点或术语串成 1 张 `mindmap` 树内 `{{{{c1::...}}}}` 挖空卡或因果链多空 `fill` 卡（领域语言与术语天然适合 Anki 复习）。\n"
-        "- 主动提议时机（满足任一条就在回复末尾附 3–5 行 `【候选复习卡】`，否则保持安静）：① 刚完成一版迭代（如 `v0→v1`）、刚完成一次集中术语校准，或自测补丁讲完；② 我说「懂了 / 清楚了 / 先到这 / 差不多了」或更新 `state.md` 收尾前；③ 深入追问满 3 轮或定位出明确真实盲区且本轮还没提议过。\n"
-        "- 提议格式：每条 1 行标清 `[P0·原子]` 或 `[P1·串联]`，末尾附一句「回复『制』全做、『只要P0』只做硬卡点、回编号挑选，或继续追问忽略。」\n"
-        f"- 我点头后同会话直出：先读 `{rigorous_skill}` 保持正面极简（P0 题干 ≤ 65 字；P1 导图卡 `type:\"mindmap\", answer:\"\"` 且节点含 `{{{{c1::...}}}}`，`extra` 标 `\"priority\":\"p1\",\"tier\":\"fuzzy\",\"role\":\"consolidation\"`），写入当前目录 `cards-draft.json`，依次运行 "
-        f"`{py_exe} {dual_track_py} validate-cards cards-draft.json --slug {resolved_slug}`（直到退出码 0）和 "
-        f"`{py_exe} {dual_track_py} cards {resolved_slug} --from-json cards-draft.json -y` 分流推入 Anki 或收件箱。"
+        "\n\n【后台静默追踪与自然断点主动提议制卡（workbench 编排层，细节以 Skill 为唯一真源）】\n"
+        "- 对话中静默追踪候选点，暴露理解偏差时当轮写入 `misconceptions.json`（或 `state.md` 的 `- blocks:` / `- terms:`）：\n"
+        f"  1) `P0` 曾误·必盯（`tags` 必含 `priority::p0_misconception` → 主牌组 `Dual-Track::{term}`）：答错、理解偏差、前提记混与易混术语辨析 → 极简原子 `qa`/单空 `fill` + 多角度/变体防复发；\n"
+        f"  2) `P1` 必考核心 / 巩固串联（`tags` 标 `priority::p1_exam_core` 或 `priority::p2_union`，巩固卡入 `Dual-Track::巩固::{term}`）：摸底标「模糊」、反复追问的点与同阶段校准出的领域标准术语集群 → 2–4 个关联点串成 `mindmap` 树内 `{{{{c1::...}}}}` 挖空或因果链多空 `fill`（拓展项标 `priority::p3_extension`）。\n"
+        "- 主动提议时机（满足任一条就在回复末尾附覆盖度与 3–5 行 `【候选复习卡】`，否则安静）：① 刚通过理解检验母题/费曼重述、完成一版迭代（`v0→v1`）或集中术语校准；② 我喊「懂了 / 清楚了 / 先到这」收尾前；③ 深入追问满 3 轮并定位出真实盲区且本轮尚未提议。\n"
+        "- 提议格式：先一行标出 `P0` 错因清账与核心覆盖度，再每条 1 行标 `[P0·曾误]` / `[P1·必考]` / `[P1·串联]`，末尾附「回复『制』全做、『只要P0』只做曾误卡点、回编号挑选，或继续追问忽略。」\n"
+        f"- 我确认后同会话执行：先读 `{rigorous_skill}`（P0 题干 ≤ 65 字；P1 导图卡 `type:\"mindmap\", answer:\"\"` 且节点含 `{{{{c1::...}}}}`，`extra` 标 `\"priority\":\"p1\",\"tier\":\"fuzzy\",\"role\":\"consolidation\"`），写入 `cards-draft.json`，依次运行 "
+        f"`{py_exe} {dual_track_py} validate-cards cards-draft.json --slug {resolved_slug}`（退出码 0）和 "
+        f"`{py_exe} {dual_track_py} cards {resolved_slug} --from-json cards-draft.json -y` 入库。"
     )
 
 
@@ -417,9 +421,10 @@ def _build_heavy_enter_prompt(
     skills_dir: Path | None = None,
 ) -> tuple[str, str]:
     """Build `(mode_label, initial_prompt)` for handing off a staging concept into Heavy Track."""
-    base_skills = skills_dir or (Path.home() / ".gemini" / "config" / "skills")
+    base_skills = skills_dir or (Path.home() / ".gemini" / "config/skills")
     guided_skill = base_skills / "guided-concept-learning" / "SKILL.md"
     socratic_skill = base_skills / "socratic-tutor" / "SKILL.md"
+    practice_skill = base_skills / "deliberate-practice" / "SKILL.md"
     rigorous_skill = base_skills / "rigorous-anki-card-authoring" / "SKILL.md"
 
     resolved_slug = slug or sdir.name
@@ -474,8 +479,7 @@ def _build_heavy_enter_prompt(
         )
 
     workbench_guard = (
-        f"讲解规程、前置多次摸底（可配合 `{socratic_skill}` 轻探针）、设计空间坐标、信息密度、`v0` 防公理切片作弊、`v1+` 苏格拉底共同建构与原型期延迟式术语集中校准（原型阶段允许非规范日常表达，静默记账；遇表达受阻、歧义过大或阶段收尾时主动一次校清全部偏差），一律以 `{guided_skill}` 为唯一真源执行；"
-        "另外禁用「不是……而是……」「要……而不是……」对比否定句式，禁用固定分栏公文模板和方括号标签。"
+        f"全部讲解、摸底、设计空间坐标、`v0 -> vN` 敏捷演进、母题/费曼验收与原型期延迟式术语集中校准，一律以 `{guided_skill}` 与 `~/learn/learner-profile.md` 为唯一真源执行，不在此处重复抄写细则。"
     )
     prereq_src = "轻线记录或 `steering.jsonl`" if light_log_path.is_file() else "`steering.jsonl`"
     turn1_gate = (
@@ -510,6 +514,15 @@ def _build_heavy_enter_prompt(
             "确认水位上限与前置范围后，从本层最基础的 1 道具体问题开始，问完停下等我答。"
             f"{card_protocol}"
         )
+    elif normalized_mode == "practice":
+        mode_label = "刻意练习（母题验收 / 巩固变式）"
+        prompt = (
+            f"我进入「{term}」的重线【刻意练习模式（`deliberate-practice`）】。"
+            f"请先阅读 `{practice_skill}`（严格遵守不代工、最小一步提示、母题禁跳步验收与巩固题分层）和 `{guided_skill}`（退回补讲时用）。"
+            f"{files_hint}{workbench_guard}"
+            "先用 ≤ 6 行确认练习范围、已知围栏与验证方式，明确本轮先出理解检验母题还是巩固练习题，再出第 1 题。"
+            f"{card_protocol}"
+        )
     else:
         mode_label = "直接讲清（guided-concept-learning 模式一）"
         prompt = (
@@ -528,9 +541,10 @@ def _build_resume_enter_prompt(
     skills_dir: Path | None = None,
 ) -> tuple[str, str]:
     """Build `(mode_label, initial_prompt)` for deterministic cold-start recovery of a dormant topic."""
-    base_skills = skills_dir or (Path.home() / ".gemini" / "config" / "skills")
+    base_skills = skills_dir or (Path.home() / ".gemini" / "config/skills")
     guided_skill = base_skills / "guided-concept-learning" / "SKILL.md"
     socratic_skill = base_skills / "socratic-tutor" / "SKILL.md"
+    practice_skill = base_skills / "deliberate-practice" / "SKILL.md"
     rigorous_skill = base_skills / "rigorous-anki-card-authoring" / "SKILL.md"
 
     project_dir = Path(__file__).resolve().parent
@@ -1413,9 +1427,9 @@ def main() -> int:
     pe.add_argument("slug")
     pe.add_argument(
         "--mode",
-        choices=["understand", "agile", "task", "probe"],
+        choices=["understand", "agile", "task", "probe", "practice"],
         default="understand",
-        help="understand (direct explain) | agile (v0->vN counterexample co-construction; alias: task) | probe (socratic quiz)",
+        help="understand (direct explain) | agile (v0->vN counterexample co-construction; alias: task) | probe (socratic quiz) | practice (deliberate practice)",
     )
     pe.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
     pe.set_defaults(func=_cmd_enter)
@@ -1425,7 +1439,7 @@ def main() -> int:
         help="Cold-start hot-recovery for a dormant ~/learn/<topic> repo (git log + skeleton + state.md)",
     )
     pr.add_argument("topic", help="Topic repo name (e.g. formal-verification), slug, or directory path")
-    pr.add_argument("--mode", choices=["agile", "understand", "probe"], default="agile")
+    pr.add_argument("--mode", choices=["agile", "understand", "probe", "practice"], default="agile")
     pr.add_argument("--dry-run", action="store_true", help="Print deterministic hot-start snapshot and exit")
     pr.add_argument("--json", action="store_true", help="Output deterministic resume context JSON")
     pr.add_argument("--heavy-model", default=agy_runner.DEFAULT_HEAVY_MODEL)
@@ -1548,7 +1562,7 @@ def main() -> int:
     pmn_pull.add_argument("--page", type=int, default=None, help="1-based PDF page number")
     pmn_pull.add_argument(
         "--enter",
-        choices=["understand", "agile", "task", "probe"],
+        choices=["understand", "agile", "task", "probe", "practice"],
         default=None,
         help="Immediately drop into interactive Heavy Track after pulling",
     )

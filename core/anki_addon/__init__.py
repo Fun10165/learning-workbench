@@ -58,14 +58,53 @@ def _on_card_will_show(text: str, card: Any, kind: str) -> str:
     return preamble + text
 
 
+def _append_mistake_note_to_col(note_id: int, card_id: int, text: str) -> dict[str, Any]:
+    if mw is None or getattr(mw, "col", None) is None:
+        raise RuntimeError("Anki collection 尚未打开")
+    col = mw.col
+    note = None
+    if note_id > 0:
+        try:
+            note = col.get_note(note_id)
+        except Exception:
+            note = None
+    if note is None and card_id > 0:
+        try:
+            note = col.get_card(card_id).note()
+        except Exception:
+            note = None
+    if note is None and getattr(mw, "reviewer", None) is not None:
+        cur_card = getattr(mw.reviewer, "card", None)
+        if cur_card is not None:
+            note = cur_card.note()
+    if note is None:
+        raise RuntimeError("未找到当前卡片对应的笔记")
+    field_key = "notes"
+    if field_key not in note:
+        for k in note.keys():
+            if str(k).lower() == "notes":
+                field_key = k
+                break
+        else:
+            raise RuntimeError("该模板不含 notes 字段")
+    updated_html, appended_plain = portal_core.format_mistake_note_append(
+        str(note[field_key] or ""), text
+    )
+    note[field_key] = updated_html
+    col.update_note(note)
+    return {"notes": updated_html, "appended": appended_plain}
+
+
 def _on_js_message(handled: tuple[bool, Any], message: str, context: Any) -> tuple[bool, Any]:
     if handled[0] or not isinstance(message, str) or not message.startswith("dtp:"):
         return handled
-    result = portal_core.handle_dtp_command(message)
+    result = portal_core.handle_dtp_command(
+        message, note_appender=_append_mistake_note_to_col
+    )
     if not result.get("handled"):
         return handled
     js = result.get("js")
-    if js and Reviewer is not None and isinstance(context, Reviewer) and getattr(context, "web", None) is not None:
+    if js and getattr(context, "web", None) is not None:
         context.web.eval(js)
     toast = result.get("toast")
     if toast and tooltip is not None:

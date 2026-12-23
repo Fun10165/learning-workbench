@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import os
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+LOGGER = logging.getLogger(__name__)
 
 DEFAULT_OUTBOX_DIR = Path.home() / "learn" / "_anki_outbox"
 DEFAULT_TEMPLATE_DIR = Path(
@@ -127,7 +130,25 @@ def drain_outbox_into_collection(
     base = Path(outbox_dir or DEFAULT_OUTBOX_DIR).expanduser()
     pending_dir = base / "pending"
     imported_dir = base / "imported"
-    pending_files = sorted(pending_dir.glob("*.json")) if pending_dir.is_dir() else []
+    pending_files: list[Path] = []
+    stray_files: list[str] = []
+    if pending_dir.is_dir():
+        for entry in sorted(pending_dir.iterdir()):
+            if not entry.is_file() or entry.name.startswith("."):
+                continue
+            if entry.suffix.lower() == ".json":
+                pending_files.append(entry)
+            else:
+                stray_files.append(entry.name)
+
+    warnings: list[str] = []
+    if stray_files:
+        msg = (
+            f"Ignored {len(stray_files)} non-JSON stray file(s) in {pending_dir}: "
+            + ", ".join(stray_files)
+        )
+        LOGGER.warning(msg)
+        warnings.append(msg)
 
     model, template_updated = ensure_template_model(col, template_dir=template_dir)
     if not pending_files:
@@ -136,6 +157,8 @@ def drain_outbox_into_collection(
             "added": 0,
             "skipped": 0,
             "template_updated": template_updated,
+            "stray_files": stray_files,
+            "warnings": warnings,
         }
 
     imported_dir.mkdir(parents=True, exist_ok=True)
@@ -190,4 +213,6 @@ def drain_outbox_into_collection(
         "added": total_added,
         "skipped": total_skipped,
         "template_updated": template_updated,
+        "stray_files": stray_files,
+        "warnings": warnings,
     }
